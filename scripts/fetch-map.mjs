@@ -35,7 +35,7 @@ for (const b of tiles) {
   for (const e of rj.elements) {
     if (e.type !== 'way' || !e.geometry || ways.has(e.id)) continue;
     const t = e.tags || {}, tt = { highway: t.highway };
-    for (const x of ['oneway', 'junction', 'maxspeed']) if (t[x]) tt[x] = t[x];
+    for (const x of ['oneway', 'junction', 'maxspeed', 'lanes']) if (t[x]) tt[x] = t[x];
     ways.set(e.id, { n: e.nodes, g: e.geometry.flatMap((p) => [+p.lat.toFixed(6), +p.lon.toFixed(6)]), t: tt });
   }
   const pj = await op(`[out:json][timeout:180];(${POI_TYPES.map((p) => `nwr${p.q}(${bb});`).join('')});out center tags;`);
@@ -44,7 +44,7 @@ for (const b of tiles) {
     if (lat == null) continue;
     const tags = e.tags || {};
     const ty = POI_TYPES.find((p) => matches(tags, p.match));
-    if (ty) pois.set(e.type + e.id, { k: ty.key, lat: +lat.toFixed(6), lon: +lon.toFixed(6), name: tags.name || '' });
+    if (ty) pois.set(e.type + e.id, { k: ty.key, id: e.type[0] + e.id, lat: +lat.toFixed(6), lon: +lon.toFixed(6), name: tags.name || '', ...(tags.cuisine ? { cuisine: tags.cuisine } : {}) });
   }
   await sleep(1500);
 }

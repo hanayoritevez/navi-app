@@ -46,7 +46,7 @@ export async function fetchPois(box, types) {
     if (lat == null) continue;
     const tags = el.tags || {};
     for (const t of types) {
-      if (matches(tags, t.match)) { out[t.key].push({ lat, lon, name: tags.name || '' }); break; }
+      if (matches(tags, t.match)) { out[t.key].push({ id: el.type[0] + el.id, lat, lon, name: tags.name || '', ...(tags.cuisine ? { cuisine: tags.cuisine } : {}) }); break; }
     }
   }
   return out;

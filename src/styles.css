@@ -42,3 +42,8 @@ fieldset { border: 1px solid #444; margin: 4px 0; border-radius: 6px; } summary 
 .mapbtns { right: 196px; }
 @media (max-width: 600px) { .mapbtns { right: 166px; } }
 .zoombtns { display: flex; gap: 6px; } .zoombtns button { flex: 1; font-size: 20px; padding: 4px 0; min-width: 44px; }
+.poilist { max-height: 320px; overflow-y: auto; padding-left: 8px; border-left: 2px solid #333; }
+.poilist input[type=search] { flex: 1; min-width: 0; }
+.poilist .row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.askbox textarea { width: 100%; box-sizing: border-box; font: inherit; background: #111; color: inherit; border: 1px solid #444; border-radius: 6px; padding: 6px; resize: vertical; }
+.askbox .answer { background: #1b2433; border-radius: 6px; padding: 6px 8px; margin: 4px 0; } .askbox .answer p { margin: 2px 0; }

@@ -13,14 +13,14 @@ export function parseOsmXml(text, name, level = 'noservice') {
   };
   const nodes = new Map();
   const pois = [];
-  const addPoi = (tags, lat, lon) => {
+  const addPoi = (tags, lat, lon, id) => {
     const ty = POI_TYPES.find((p) => matches(tags, p.match));
-    if (ty) pois.push({ k: ty.key, lat, lon, name: tags.name || '' });
+    if (ty) pois.push({ k: ty.key, id, lat, lon, name: tags.name || '', ...(tags.cuisine ? { cuisine: tags.cuisine } : {}) });
   };
   for (const el of doc.getElementsByTagName('node')) {
     const lat = +el.getAttribute('lat'), lon = +el.getAttribute('lon');
     nodes.set(el.getAttribute('id'), [lat, lon]);
-    if (el.firstElementChild) addPoi(tagsOf(el), lat, lon);
+    if (el.firstElementChild) addPoi(tagsOf(el), lat, lon, 'n' + el.getAttribute('id'));
   }
   const ways = [];
   let s = 90, w = 180, n = -90, e = -180;
@@ -36,7 +36,7 @@ export function parseOsmXml(text, name, level = 'noservice') {
     if (ids.length >= 2 && t.highway && allowed.has(t.highway) && !/^(private|no)$/.test(t.access || '') &&
         !/^(parking_aisle|driveway|drive-through)$/.test(t.service || '')) {
       const tt = { highway: t.highway };
-      for (const x of ['oneway', 'junction', 'maxspeed']) if (t[x]) tt[x] = t[x];
+      for (const x of ['oneway', 'junction', 'maxspeed', 'lanes']) if (t[x]) tt[x] = t[x];
       ways.push({ n: ids, g, t: tt });
       for (let i = 0; i < g.length; i += 2) {
         if (g[i] < s) s = g[i]; if (g[i] > n) n = g[i];
@@ -46,7 +46,7 @@ export function parseOsmXml(text, name, level = 'noservice') {
       // 公園・駐車場など面で表される事物は、構成点の平均(おおよその中心)で代用
       let la = 0, lo = 0;
       for (let i = 0; i < g.length; i += 2) { la += g[i]; lo += g[i + 1]; }
-      addPoi(t, la / (g.length / 2), lo / (g.length / 2));
+      addPoi(t, la / (g.length / 2), lo / (g.length / 2), 'w' + el.getAttribute('id'));
     }
   }
   if (!ways.length) throw new Error('取り込める道路が見つかりませんでした');

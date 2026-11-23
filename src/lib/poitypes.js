@@ -1,6 +1,9 @@
 // 史跡として扱う historic=* の値(道路・距離標などは除外)
 const HISTORIC = ['yes', 'memorial', 'monument', 'wayside_shrine', 'ruins', 'archaeological_site', 'tomb', 'castle', 'fort', 'manor', 'building', 'heritage', 'city_gate', 'shrine', 'temple', 'battlefield'];
 
+// 事物を見分けるキー: OSMの要素ID(n123/w456)。IDの無い古い事前取得データは種類+座標で代用
+export const poiKey = (k, p) => p.id || `${k}@${p.lat.toFixed(6)},${p.lon.toFixed(6)}`;
+
 export const POI_TYPES = [
   { key: 'convenience', label: 'コンビニ', q: '["shop"="convenience"]', match: { shop: 'convenience' }, color: '#ffd400' },
   { key: 'fuel', label: 'ガソリンスタンド', q: '["amenity"="fuel"]', match: { amenity: 'fuel' }, color: '#ff5a36' },

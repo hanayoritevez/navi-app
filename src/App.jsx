@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import MapView from './components/MapView.jsx';
 import { POI_TYPES as TYPES } from './lib/settings.js';
+import { poiKey } from './lib/poitypes.js';
+import { askClaude, applyAssistant, buildCatalog, errorText, loadApiKey, saveApiKey } from './lib/assistant.js';
 import Panel from './components/Panel.jsx';
 import { POI_TYPES, useSettings } from './lib/settings.js';
 import { fetchRoute } from './lib/osrm.js';
 import { fetchRoads, fetchPois } from './lib/overpass.js';
-import { buildGraph, computeRange, nearestNode } from './lib/graph.js';
+import { buildGraph, computeRange, nearestNode, snapArcs, routeOnGraph, computeRangeArc, arcIndexAt, poiInside } from './lib/graph.js';
 import { bounds, pointAt, bearing } from './lib/geo.js';
 import { parseOsmXml } from './lib/osmxml.js';
 import { fetchIndex, loadPrepared, sliceArea } from './lib/prepared.js';
@@ -25,7 +27,7 @@ export default function App() {
   const [dest, setDest] = useState(null);
   const [vias, setVias] = useState([]);
   const [mode, setMode] = useState(null); // 'cur' | 'dest' | 'via' | 'probe'
-  const [route, setRoute] = useState(null);
+  const [osrmRoute, setOsrmRoute] = useState(null); // OSRMの経路(標準モードの経路S / 自動グラフ範囲の決定用)
   const [fitKey, setFitKey] = useState(0);
   const [gs, setGs] = useState(null); // {graph, box}
   const [poiRaw, setPoiRaw] = useState({ boxKey: '', data: {} });
@@ -42,23 +44,47 @@ export default function App() {
   useEffect(() => { fetchIndex().then(setMaps); }, []);
   const [followUser, setFollowUser] = useState(true); // ナビ中に自車へ追従するか(ドラッグで解除)
   const keepRun = useRef(false); // シミュレーション中の再探索では走行を継続
+  const keepLeft = settings.routing.algo === 'keepLeft';
+  const { uturn, uturnLink, uturnAngMin, uturnAngMax } = settings.routing;
+  const turnOpt = useMemo(() => ({ uturn, linkMax: uturnLink, angMin: uturnAngMin, angMax: uturnAngMax }), [uturn, uturnLink, uturnAngMin, uturnAngMax]);
 
-  // 経路S
+  // 経路S(OSRM)
   useEffect(() => {
     if (!keepRun.current) { setRunning(false); setProgress(0); }
-    if (!cur || !dest) { setRoute(null); return; }
+    if (!cur || !dest) { setOsrmRoute(null); return; }
     let cancel = false;
-    setStatus('経路探索中…');
+    if (!keepLeft) setStatus('経路探索中…');
     fetchRoute([cur, ...vias, dest]).then((r) => {
       if (cancel) return;
-      setRoute(r); setProgress(0); setStatus('');
-      if (keepRun.current) { setRunning(true); keepRun.current = false; } else setFitKey((k) => k + 1);
-    }).catch((e) => !cancel && setStatus('経路エラー: ' + e.message));
+      setOsrmRoute(r); if (!keepLeft) setStatus('');
+    }).catch((e) => !cancel && !keepLeft && setStatus('経路エラー: ' + e.message));
     return () => { cancel = true; };
-  }, [cur, dest, vias]);
+  }, [cur, dest, vias, keepLeft]);
+
+  // 経路S(グラフ上, 対向車線をまたがない)
+  const localRoute = useMemo(() => {
+    if (!keepLeft || !cur || !dest) return null;
+    if (!gs) return { error: '対向車線をまたがない探索にはグラフが必要です。グラフ計算してください' };
+    return routeOnGraph(gs.graph, cur, vias, dest, turnOpt);
+  }, [keepLeft, gs, cur, dest, vias, turnOpt]);
+  const routeErr = useRef('');
+  useEffect(() => {
+    const err = localRoute?.error || '';
+    if (err) setStatus(err); else if (routeErr.current) setStatus((st) => (st === routeErr.current ? '' : st));
+    routeErr.current = err;
+  }, [localRoute]);
+  const route = keepLeft ? (localRoute && !localRoute.error ? localRoute : null) : osrmRoute;
+
+  // 経路Sが変わったら走行位置をリセット(走行中の再探索では継続)
+  useEffect(() => {
+    if (!route) return;
+    setProgress(0);
+    if (keepRun.current) { setRunning(true); keepRun.current = false; } else { setRunning(false); setFitKey((k) => k + 1); }
+  }, [route]);
 
   // 道路グラフ
   useEffect(() => {
+    const route = osrmRoute;
     if (!route || !settings.graph.auto) return;
     const km = settings.graph.marginKm, level = settings.graph.level;
     const key = `${km}|${level}`;
@@ -78,7 +104,7 @@ export default function App() {
       setStatus('');
     }).catch((e) => !cancel && setStatus('道路取得エラー: ' + e.message));
     return () => { cancel = true; };
-  }, [route, settings.graph.auto, settings.graph.marginKm, settings.graph.level]); // eslint-disable-line
+  }, [osrmRoute, settings.graph.auto, settings.graph.marginKm, settings.graph.level]); // eslint-disable-line
 
   // 事物
   const enabledKeys = POI_TYPES.filter((t) => settings.poi[t.key].enabled).map((t) => t.key);
@@ -104,12 +130,45 @@ export default function App() {
     if (!gs) return out;
     for (const [k, list] of Object.entries(poiRaw.data)) {
       out[k] = list.map((p) => {
+        if (keepLeft) { // 左側から入れる弧に紐付け
+          const s = snapArcs(gs.graph, p.lat, p.lon, 250);
+          return { ...p, arcs: s ? s.arcs : null, nd: s ? s.d : Infinity };
+        }
         const n = nearestNode(gs.graph, p.lat, p.lon, 3);
         return { ...p, node: n ? n.idx : -1, nd: n ? n.d : Infinity };
       });
     }
     return out;
-  }, [gs, poiRaw]);
+  }, [gs, poiRaw, keepLeft]);
+  // 1件ずつ非表示にした事物を除く(描画・件数・経由地のタップ判定)
+  const shownPois = useMemo(() => {
+    const h = settings.poiHidden, out = {};
+    for (const [k, list] of Object.entries(pois)) out[k] = list.filter((p) => !h[poiKey(k, p)]);
+    return out;
+  }, [pois, settings.poiHidden]);
+  // AIアシスタント(プロンプトで開発設定を調整)
+  const [apiKey, setApiKeyState] = useState(loadApiKey);
+  const setApiKey = (k) => { setApiKeyState(k); saveApiKey(k); };
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiResult, setAiResult] = useState(null); // { reply, changes } | { error }
+  const [aiUndo, setAiUndo] = useState(null); // 送信前の設定
+  const askAssistant = async (text) => {
+    setAiBusy(true); setAiResult(null);
+    try {
+      const catalog = buildCatalog(poiRaw.data);
+      const out = await askClaude(apiKey, text, settings, catalog);
+      const { settings: next, changes } = applyAssistant(settings, out, catalog);
+      if (changes.length) { setAiUndo(settings); setSettings(next); }
+      setAiResult({ reply: out.reply, changes });
+    } catch (e) { setAiResult({ error: errorText(e) }); }
+    setAiBusy(false);
+  };
+  const undoAssistant = () => { if (aiUndo) { setSettings(aiUndo); setAiUndo(null); setAiResult({ reply: '元の設定に戻しました', changes: [] }); } };
+  const setHidden = (keys, hide) => setSettings((s) => {
+    const h = { ...s.poiHidden };
+    for (const key of keys) { if (hide) h[key] = 1; else delete h[key]; }
+    return { ...s, poiHidden: h };
+  });
 
   useEffect(() => { if (running) setFollowUser(true); }, [running]);
 
@@ -130,17 +189,30 @@ export default function App() {
     if (!gs || !route || !pos || !nextStop) return null;
     const B = pointAt(route.geometry, route.cum, progress + settings.p1);
     const t0 = performance.now();
-    const r = computeRange(gs.graph, pos, B, [nextStop.lat, nextStop.lon], settings.p2);
+    let r;
+    if (route.arcPath) {
+      const g = gs.graph;
+      const aArc = route.arcPath[arcIndexAt(route, progress)], bArc = route.arcPath[arcIndexAt(route, progress + settings.p1)];
+      const s = snapArcs(g, nextStop.lat, nextStop.lon, nextStop.via != null ? 250 : 1000, nextStop.via == null);
+      r = s ? computeRangeArc(g, [aArc], bArc, s.arcs, settings.p2, turnOpt) : { error: '次の目的地の近くに道路がありません' };
+    } else r = computeRange(gs.graph, pos, B, [nextStop.lat, nextStop.lon], settings.p2);
     return { ...r, B, ms: performance.now() - t0 };
-  }, [gs, route, bucket, settings.p1, settings.p2, nextStop]); // eslint-disable-line
+  }, [gs, route, bucket, settings.p1, settings.p2, turnOpt, nextStop]); // eslint-disable-line
   const rangeOk = range && !range.error ? range : null;
 
   // 任意の点C
   const probeRes = useMemo(() => {
     if (!probe || !rangeOk || !gs) return null;
-    const n = nearestNode(gs.graph, probe.lat, probe.lon);
-    if (!n) return null;
-    const t = rangeOk.cost[n.idx];
+    let t;
+    if (rangeOk.inArc) {
+      const s = snapArcs(gs.graph, probe.lat, probe.lon, 1000);
+      if (!s) return null;
+      t = Math.min(...s.arcs.map((e) => rangeOk.cost[e]));
+    } else {
+      const n = nearestNode(gs.graph, probe.lat, probe.lon);
+      if (!n) return null;
+      t = rangeOk.cost[n.idx];
+    }
     return { t, T: rangeOk.T, inside: t <= rangeOk.budget, extra: t - rangeOk.T };
   }, [probe, rangeOk, gs]);
 
@@ -225,7 +297,8 @@ export default function App() {
     if (route && progress > 0 && pos) {
       keepRun.current = running || keepRun.current;
       const rest = vias.map((v, i) => ({ v, i })).filter(({ i }) => route.viaD[i] > progress + 30);
-      setCur({ lat: pos[0], lon: pos[1] });
+      // 弧で探索する場合は、今走っている弧(向き)から再探索
+      setCur({ lat: pos[0], lon: pos[1], arc: route.arcPath ? route.arcPath[arcIndexAt(route, progress)] : undefined });
       setVias(fn(rest.map((x) => x.v), rest.map((x) => x.i)));
     } else setVias(fn(vias, vias.map((_, i) => i)));
   };
@@ -276,17 +349,17 @@ export default function App() {
   }, [route, bucket]); // eslint-disable-line
   const rot = follow && settings.map.headingUp ? (-heading * Math.PI) / 180 : 0;
 
-  const scene = { markers, follow, heading, rot, pos, graph: gs?.graph, range: rangeOk, route, progress, pois, settings, fitKey, areaBox: area, draftBox: null };
+  const scene = { markers, follow, heading, rot, pos, graph: gs?.graph, range: rangeOk, route, progress, pois: shownPois, settings, fitKey, areaBox: area, draftBox: null };
 
   const counts = useMemo(() => {
     const c = { in: 0, out: 0 };
     if (!rangeOk) return c;
     for (const t of POI_TYPES) {
       if (!settings.poi[t.key].enabled) continue;
-      for (const p of pois[t.key] || []) (p.node >= 0 && p.nd <= 250 && rangeOk.inR[p.node] ? c.in++ : c.out++);
+      for (const p of shownPois[t.key] || []) (poiInside(rangeOk, p) ? c.in++ : c.out++);
     }
     return c;
-  }, [pois, rangeOk, settings.poi]);
+  }, [shownPois, rangeOk, settings.poi]);
 
   return (
     <>
@@ -334,6 +407,8 @@ export default function App() {
         resetSim={() => { setRunning(false); setProgress(0); }}
         status={status}
         area={area} clearArea={() => { setArea(null); setCorner(null); }} useView={useView} importOsm={importOsm} maps={maps} prepared={prepared} loadMap={loadMap} buildArea={() => buildArea()} building={building}
+        poiAll={poiRaw.data} setHidden={setHidden}
+        apiKey={apiKey} setApiKey={setApiKey} aiBusy={aiBusy} aiResult={aiResult} aiUndo={aiUndo} askAssistant={askAssistant} undoAssistant={undoAssistant} panTo={(la, lo) => { if (navigating) setFollowUser(false); apiRef.current?.panTo(la, lo); }}
       />
     </>
   );

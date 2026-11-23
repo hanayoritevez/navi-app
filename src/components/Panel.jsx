@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { POI_TYPES, DEFAULTS, setPath } from '../lib/settings.js';
+import { poiKey } from '../lib/poitypes.js';
 
 const fmtT = (s) => (s == null || !isFinite(s) ? '-' : `${Math.floor(s / 60)}分${String(Math.round(s % 60)).padStart(2, '0')}秒`);
 const fmtD = (m) => (m >= 1000 ? (m / 1000).toFixed(1) + ' km' : Math.round(m) + ' m');
@@ -43,6 +44,60 @@ function Col({ label, value, onChange }) {
   );
 }
 
+// 現在の地図にある、ある種類の事物を1件ずつ表示/非表示
+const LIST_MAX = 300;
+function PoiList({ k, list, hidden, setHidden, panTo }) {
+  const [q, setQ] = useState('');
+  const items = list.map((x) => ({ ...x, key: poiKey(k, x) }))
+    .filter((x) => !q || x.name.includes(q))
+    .sort((a, b) => (a.name || '\uffff').localeCompare(b.name || '\uffff', 'ja'));
+  const keys = items.map((x) => x.key);
+  return (
+    <div className="poilist">
+      <div className="row">
+        <input type="search" placeholder="名前で絞り込み" value={q} onChange={(e) => setQ(e.target.value)} />
+      </div>
+      <div className="btns">
+        <button onClick={() => setHidden(keys, false)}>全て表示{q ? '(絞込)' : ''}</button>
+        <button onClick={() => setHidden(keys, true)}>全て非表示{q ? '(絞込)' : ''}</button>
+      </div>
+      {items.slice(0, LIST_MAX).map((x) => (
+        <label key={x.key} className="row">
+          <span><input type="checkbox" checked={!hidden[x.key]} onChange={(e) => setHidden([x.key], !e.target.checked)} /> {x.name || `(名前なし) ${x.lat.toFixed(4)},${x.lon.toFixed(4)}`}</span>
+          <button className="gear" onClick={(e) => { e.preventDefault(); panTo(x.lat, x.lon); }}>📍</button>
+        </label>
+      ))}
+      {items.length > LIST_MAX && <p className="muted">{items.length}件中{LIST_MAX}件を表示中。名前で絞り込んでください。</p>}
+      {!items.length && <p className="muted">該当する事物がありません</p>}
+    </div>
+  );
+}
+
+// ナビ画面のプロンプトで開発設定を調整する
+function AskBox(p) {
+  const [text, setText] = useState('');
+  const send = () => { if (text.trim() && !p.aiBusy) p.askAssistant(text.trim()); };
+  return (
+    <div className="askbox">
+      <textarea rows={2} placeholder="例: 腹減った、和食が食べたい / 道沿いのコンビニないかな" value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
+      <div className="btns">
+        <button className="on" disabled={!p.apiKey || p.aiBusy || !text.trim()} onClick={send}>{p.aiBusy ? '考え中…' : '送信'}</button>
+        <button disabled={!p.aiUndo || p.aiBusy} onClick={p.undoAssistant}>元に戻す</button>
+      </div>
+      {!p.apiKey && <p className="muted">開発設定でAnthropic APIキーを入力してください。</p>}
+      {p.aiResult?.error && <p className="err">{p.aiResult.error}</p>}
+      {p.aiResult?.reply && (
+        <div className="answer">
+          <p>{p.aiResult.reply}</p>
+          {p.aiResult.changes.length ? <ul className="info">{p.aiResult.changes.map((c, i) => <li key={i}>{c}</li>)}</ul> : <p className="muted">設定の変更はありません</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Panel(p) {
   const { settings: st, setSettings } = p;
   const [open, setOpen] = useState(true);
@@ -71,6 +126,8 @@ export default function Panel(p) {
           <div className="body">
             {tab === 'navi' && (
               <>
+                <h4>AIに相談</h4>
+                <AskBox {...p} />
                 <h4>設定</h4>
                 <div className="btns">
                   {modeBtn('cur', '現在地を設定')}
@@ -89,7 +146,7 @@ export default function Panel(p) {
                 <h4>計算結果</h4>
                 {p.route ? (
                   <ul className="info">
-                    <li>経路S: {fmtD(p.route.distance)} / T = {fmtT(p.route.duration * (1 - p.progress / p.route.distance))} (OSRM)</li>
+                    <li>経路S: {fmtD(p.route.distance)} / T = {fmtT(p.route.duration * (1 - p.progress / p.route.distance))} ({p.route.arcPath ? 'グラフ上で探索' : 'OSRM'})</li>
                     {p.range?.error && <li className="err">{p.range.error}</li>}
                     {p.range && !p.range.error && (
                       <>
@@ -114,8 +171,25 @@ export default function Panel(p) {
               <>
                 <h4>パラメータ</h4>
                 {SL('P1: Bまでの距離 [m]', st.p1, ['p1'], 'p1', 10)}
+                <h4>経路探索</h4>
+                <label className="row"><span>探索方法</span>
+                  <select value={st.routing.algo} onChange={(e) => set(['routing', 'algo'], e.target.value)}>
+                    <option value="osrm">標準(OSRM)</option>
+                    <option value="keepLeft">対向車線をまたがない</option>
+                  </select></label>
+                {st.routing.algo === 'keepLeft' && <p className="muted">2車線以上の道路では交差点以外で右折(右側への出入り・転回)をしません。経路S・各事物までの時間ともこのルールで計算します(グラフ計算が必要)。</p>}
+                <h4>Uターン(対向車線をまたがないモード)</h4>
+                {SL('Uターンのペナルティ [秒]', st.routing.uturn, ['routing', 'uturn'], 'uturn', 1)}
+                {SL('間のリンクの長さ上限 [m](0で無効)', st.routing.uturnLink, ['routing', 'uturnLink'], 'uturnLink', 1)}
+                {SL('向きの差 下限 [度]', st.routing.uturnAngMin, ['routing', 'uturnAngMin'], 'uturnAng', 1)}
+                {SL('向きの差 上限 [度]', st.routing.uturnAngMax, ['routing', 'uturnAngMax'], 'uturnAng', 1)}
+                <p className="muted">同じ弧を引き返す場合に加え、リンク1→リンク2→リンク3 でリンク2(交差点間)が上限以下、かつリンク1→リンク3 の向きの差(時計回り)が下限~上限の場合もUターンとみなします。</p>
                 <label className="row"><span>B点を表示する</span>
                   <input type="checkbox" checked={st.map.showB} onChange={(e) => set(['map', 'showB'], e.target.checked)} /></label>
+                <h4>AIアシスタント</h4>
+                <label className="row"><span>Anthropic APIキー</span>
+                  <input type="password" autoComplete="off" placeholder="sk-ant-..." value={p.apiKey} onChange={(e) => p.setApiKey(e.target.value.trim())} /></label>
+                <p className="muted">キーはこの端末のブラウザにだけ保存されます(「設定を初期化」では消えません)。共用の端末では入力しないでください。</p>
                 <h4>事前取得した地図</h4>
                 <label className="row"><span>地図ファイル</span>
                   <select value={p.prepared?.name || ''} onChange={(e) => { const m = p.maps.find((x) => x.name === e.target.value); p.loadMap(m || null); }}>
@@ -182,6 +256,17 @@ export default function Panel(p) {
                         <input type="checkbox" checked={c.enabled} onChange={(e) => set(['poi', t.key, 'enabled'], e.target.checked)} /> {t.label}
                       </summary>
                       <Col label="色(範囲内)" value={c.color} onChange={(v) => set(['poi', t.key, 'color'], v)} />
+                      {(() => {
+                        const list = p.poiAll?.[t.key] || [];
+                        if (!list.length) return <p className="muted">現在の地図にこの種類の事物はありません(地図の読み込み/グラフ計算後に一覧が出ます)</p>;
+                        const nh = list.filter((x) => st.poiHidden[poiKey(t.key, x)]).length;
+                        return (
+                          <details>
+                            <summary>個別の表示(全{list.length}件 / 非表示{nh}件)</summary>
+                            <PoiList k={t.key} list={list} hidden={st.poiHidden} setHidden={p.setHidden} panTo={p.panTo} />
+                          </details>
+                        );
+                      })()}
                     </details>
                   );
                 })}

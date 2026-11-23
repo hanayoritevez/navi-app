@@ -33,6 +33,6 @@ export function sliceArea(map, box) {
     ways.push({ nodes: w.n, geometry, tags: w.t });
   }
   const pois = {};
-  for (const p of map.pois) if (inBox(box, p.lat, p.lon)) (pois[p.k] ||= []).push({ lat: p.lat, lon: p.lon, name: p.name });
+  for (const p of map.pois) if (inBox(box, p.lat, p.lon)) (pois[p.k] ||= []).push({ id: p.id, lat: p.lat, lon: p.lon, name: p.name, cuisine: p.cuisine });
   return { ways, pois };
 }

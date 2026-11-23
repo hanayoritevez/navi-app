@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { POI_TYPES, dimColor } from '../lib/settings.js';
+import { poiInside } from '../lib/graph.js';
 
 // ---- Canvas overlay (道路・経路・事物をまとめて描画) ----
 const NaviLayer = L.Layer.extend({
@@ -59,7 +60,7 @@ function drawScene(ctx, projRaw, size, sc) {
       ctx.beginPath();
       for (let i = 0; i < graph.sa.length; i++) {
         const a = graph.sa[i], b = graph.sb[i];
-        const isIn = inR && (inR[a] || inR[b]) ? 1 : 0;
+        const isIn = range?.segIn ? range.segIn[i] : inR && (inR[a] || inR[b]) ? 1 : 0;
         if (isIn !== pass) continue;
         const p = proj(graph.lat[a], graph.lon[a]), q = proj(graph.lat[b], graph.lon[b]);
         if ((p.x < 0 && q.x < 0) || (p.y < 0 && q.y < 0) || (p.x > W && q.x > W) || (p.y > H && q.y > H)) continue;
@@ -95,7 +96,7 @@ function drawScene(ctx, projRaw, size, sc) {
     if (!cfg?.enabled || !list) continue;
     const colIn = cfg.color, colOut = dimColor(cfg.color, st.poiDim);
     for (const p of list) {
-      const inside = range && p.node >= 0 && p.nd <= 250 && range.inR[p.node];
+      const inside = poiInside(range, p);
       const sz = inside ? st.poiStyle.in : st.poiStyle.out;
       const c = { color: inside ? colIn : colOut, size: sz.size, blur: sz.blur };
       const q = proj(p.lat, p.lon);
