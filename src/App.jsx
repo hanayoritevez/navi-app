@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import MapView from './components/MapView.jsx';
+import StreetViewWindow from './components/StreetViewWindow.jsx';
 import { POI_TYPES as TYPES } from './lib/settings.js';
 import { poiKey } from './lib/poitypes.js';
 import { askClaude, applyAssistant, buildCatalog, errorText, loadApiKey, saveApiKey } from './lib/assistant.js';
@@ -8,7 +9,8 @@ import { POI_TYPES, useSettings } from './lib/settings.js';
 import { fetchRoute } from './lib/osrm.js';
 import { fetchRoads, fetchPois } from './lib/overpass.js';
 import { buildGraph, computeRange, nearestNode, snapArcs, routeOnGraph, computeRangeArc, arcIndexAt, poiInside } from './lib/graph.js';
-import { bounds, pointAt, bearing } from './lib/geo.js';
+import { bounds, pointAt, bearing, hav } from './lib/geo.js';
+import { loadMlyToken, saveMlyToken } from './lib/mapillary.js';
 import { parseOsmXml } from './lib/osmxml.js';
 import { fetchIndex, loadPrepared, sliceArea } from './lib/prepared.js';
 
@@ -74,6 +76,16 @@ export default function App() {
     routeErr.current = err;
   }, [localRoute]);
   const route = keepLeft ? (localRoute && !localRoute.error ? localRoute : null) : osrmRoute;
+
+  // 最短経路(経由地なし・常に表示): 現在地(走行中は自車位置)から目的地へ。基準の参考線
+  const [shortRoute, setShortRoute] = useState(null);
+  const shortFrom = route && progress > 0 ? pointAt(route.geometry, route.cum, Math.floor(progress / 150) * 150) : cur ? [cur.lat, cur.lon] : null;
+  useEffect(() => {
+    if (!shortFrom || !dest) { setShortRoute(null); return; }
+    let cancel = false;
+    fetchRoute([{ lat: shortFrom[0], lon: shortFrom[1] }, dest]).then((r) => { if (!cancel) setShortRoute(r); }).catch(() => { if (!cancel) setShortRoute(null); });
+    return () => { cancel = true; };
+  }, [shortFrom?.[0], shortFrom?.[1], dest]); // eslint-disable-line
 
   // 経路Sが変わったら走行位置をリセット(走行中の再探索では継続)
   useEffect(() => {
@@ -146,6 +158,20 @@ export default function App() {
     for (const [k, list] of Object.entries(pois)) out[k] = list.filter((p) => !h[poiKey(k, p)]);
     return out;
   }, [pois, settings.poiHidden]);
+  // ストリートビュー(経路Sをなぞった地点の道路写真)
+  const [svOn, setSvOn] = useState(false); // 窓の表示(経路をなぞると開き、✕で閉じる)
+  const [sv, setSv] = useState(null); // {lat, lon, heading}
+  const [edit, setEdit] = useState(null); // 長押しで経路を引いている最中 {from, to}
+  const [mlyToken, setMlyTokenState] = useState(loadMlyToken);
+  const setMlyToken = (k) => { setMlyTokenState(k); saveMlyToken(k); };
+  const svLast = useRef({ t: 0, p: null });
+  const onTrace = (p, force) => {
+    const l = svLast.current, now = Date.now();
+    if (!force && (now - l.t < 250 || (l.p && hav(l.p, [p.lat, p.lon]) < 10))) return;
+    svLast.current = { t: now, p: [p.lat, p.lon] };
+    setSv(p); setSvOn(true);
+  };
+  useEffect(() => { if (!route) { setSvOn(false); setSv(null); } }, [route]);
   // AIアシスタント(プロンプトで開発設定を調整)
   const [apiKey, setApiKeyState] = useState(loadApiKey);
   const setApiKey = (k) => { setApiKeyState(k); saveApiKey(k); };
@@ -302,7 +328,15 @@ export default function App() {
       setVias(fn(rest.map((x) => x.v), rest.map((x) => x.i)));
     } else setVias(fn(vias, vias.map((_, i) => i)));
   };
+  // 経由地を全て解除し、現在位置からの最短経路の案内に戻す(走行中は自車位置から再探索)
+  const clearVias = () => changeVias(() => []);
   const addVia = (v) => changeVias((list) => [...list, v]);
+  // 経路上の距離位置 d の並びに合わせて経由地を挿入(長押しで経路を直接操作)
+  const addViaAt = ({ lat, lon, d }) => changeVias((list, idxs) => {
+    const k = idxs.findIndex((i) => route.viaD[i] > d);
+    const at = k < 0 ? list.length : k;
+    return [...list.slice(0, at), { lat, lon }, ...list.slice(at)];
+  });
   const removeVia = (idx) => changeVias((list, idxs) => list.filter((_, k) => idxs[k] !== idx));
 
   const onMapClick = (p) => {
@@ -339,6 +373,7 @@ export default function App() {
   if (rangeOk && settings.map.showB) markers.push({ lat: rangeOk.B[0], lon: rangeOk.B[1], cls: 'bpt', label: 'B' });
   if (corner) markers.push({ ...corner, cls: 'probe', label: '□' });
   if (probe) markers.push({ ...probe, cls: 'probe', label: 'C' });
+  if (svOn && sv) markers.push({ ...sv, cls: 'sv', label: '📷' });
 
   const navigating = !!(route && (running || progress > 0));
   const follow = navigating && followUser;
@@ -349,7 +384,7 @@ export default function App() {
   }, [route, bucket]); // eslint-disable-line
   const rot = follow && settings.map.headingUp ? (-heading * Math.PI) / 180 : 0;
 
-  const scene = { markers, follow, heading, rot, pos, graph: gs?.graph, range: rangeOk, route, progress, pois: shownPois, settings, fitKey, areaBox: area, draftBox: null };
+  const scene = { markers, follow, heading, rot, pos, graph: gs?.graph, range: rangeOk, route, progress, shortRoute, pois: shownPois, settings, fitKey, areaBox: area, draftBox: null, edit, svMode: !!route && !mode && !follow };
 
   const counts = useMemo(() => {
     const c = { in: 0, out: 0 };
@@ -363,7 +398,8 @@ export default function App() {
 
   return (
     <>
-      <MapView scene={scene} onClick={onMapClick} apiRef={apiRef} onDragStart={() => navigating && setFollowUser(false)} />
+      <MapView scene={scene} onClick={onMapClick} apiRef={apiRef} onDragStart={() => navigating && setFollowUser(false)} onTrace={onTrace} onEdit={setEdit} onEditEnd={addViaAt} />
+      {svOn && <StreetViewWindow token={mlyToken} target={sv} onClose={() => setSvOn(false)} />}
       {(cur || dest || vias.length > 0) && (
         <div className="stopcards">
           {[
@@ -385,6 +421,7 @@ export default function App() {
         </div>
       )}
       <div className="mapbtns">
+        {vias.length > 0 && <button onClick={clearVias}>↩ 最短経路に戻す</button>}
         {navigating && !followUser && <button className="on" onClick={() => setFollowUser(true)}>📍 自車に追従</button>}
         {navigating && (
           <div className="zoombtns">
@@ -399,7 +436,7 @@ export default function App() {
         mode={mode} setMode={setMode}
         cur={cur} dest={dest} vias={vias}
         resetCur={() => { setCur(null); }} resetDest={() => { setDest(null); setVias([]); setProbe(null); }}
-        resetVias={() => setVias([])} removeVia={removeVia} removeDest={() => setDest(null)}
+        resetVias={clearVias} removeVia={removeVia} removeDest={() => setDest(null)}
         gps={gps}
         route={route} progress={progress} range={range} counts={counts} gs={gs}
         probe={probe} probeRes={probeRes} clearProbe={() => setProbe(null)}
@@ -408,7 +445,7 @@ export default function App() {
         status={status}
         area={area} clearArea={() => { setArea(null); setCorner(null); }} useView={useView} importOsm={importOsm} maps={maps} prepared={prepared} loadMap={loadMap} buildArea={() => buildArea()} building={building}
         poiAll={poiRaw.data} setHidden={setHidden}
-        apiKey={apiKey} setApiKey={setApiKey} aiBusy={aiBusy} aiResult={aiResult} aiUndo={aiUndo} askAssistant={askAssistant} undoAssistant={undoAssistant} panTo={(la, lo) => { if (navigating) setFollowUser(false); apiRef.current?.panTo(la, lo); }}
+        mlyToken={mlyToken} setMlyToken={setMlyToken} apiKey={apiKey} setApiKey={setApiKey} aiBusy={aiBusy} aiResult={aiResult} aiUndo={aiUndo} askAssistant={askAssistant} undoAssistant={undoAssistant} panTo={(la, lo) => { if (navigating) setFollowUser(false); apiRef.current?.panTo(la, lo); }}
       />
     </>
   );

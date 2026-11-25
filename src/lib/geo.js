@@ -53,3 +53,21 @@ export function bearing(a, b) {
   const y = Math.sin(dl) * Math.cos(p2), x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
   return ((Math.atan2(y, x) / rad) + 360) % 360;
 }
+
+// 折れ線 line 上で点pに最も近い点。{ pt:[lat,lon], d:距離位置[m], heading:その線分の方位[度], dist:pまでの距離[m] }
+export function nearestOnLine(line, cum, p) {
+  if (line.length < 2) return null;
+  const k = Math.cos(p[0] * rad);
+  let best = Infinity, bi = 0, bt = 0;
+  for (let i = 0; i < line.length - 1; i++) {
+    const ax = (line[i][1] - p[1]) * k, ay = line[i][0] - p[0];
+    const dx = (line[i + 1][1] - p[1]) * k - ax, dy = line[i + 1][0] - p[0] - ay;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 ? Math.min(Math.max(-(ax * dx + ay * dy) / len2, 0), 1) : 0;
+    const px = ax + dx * t, py = ay + dy * t, d2 = px * px + py * py;
+    if (d2 < best) { best = d2; bi = i; bt = t; }
+  }
+  const a = line[bi], b = line[bi + 1];
+  const pt = [a[0] + (b[0] - a[0]) * bt, a[1] + (b[1] - a[1]) * bt];
+  return { pt, d: cum[bi] + (cum[bi + 1] - cum[bi]) * bt, heading: bearing(a, b), dist: hav(p, pt) };
+}

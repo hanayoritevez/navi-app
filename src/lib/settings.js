@@ -10,7 +10,7 @@ export const DEFAULTS = {
   // 以下 keepLeft 時: uturn: Uターン1回の追加時間[s]。リンク1→リンク2→リンク3 で、リンク2が uturnLink[m] 以下かつ
   // リンク1→リンク3 の向きの差が uturnAngMin~uturnAngMax[度] の場合もUターンとみなす
   routing: { algo: 'osrm', uturn: 30, uturnLink: 50, uturnAngMin: 150, uturnAngMax: 210 },
-  road: { routeColor: '#2f7bff', routeWidth: 5, inColor: '#ffffff', inWidth: 2, outColor: '#808080', outWidth: 1.5 },
+  road: { routeColor: '#2f7bff', routeWidth: 5, shortColor: '#22d3ee', shortWidth: 3, inColor: '#ffffff', inWidth: 2, outColor: '#808080', outWidth: 1.5 },
   map: { bg: '#000000', tiles: false, tileOpacity: 0.35, headingUp: true, showB: true }, // showB: 開発用のB点を表示するか
   poi: Object.fromEntries(POI_TYPES.map((t) => [t.key, {
     enabled: t.key === 'convenience' || t.key === 'fuel',

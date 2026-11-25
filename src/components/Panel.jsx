@@ -137,7 +137,7 @@ export default function Panel(p) {
                 <div className="btns">
                   {modeBtn('dest', '目的地を設定')}
                   {modeBtn('via', '経由地を追加(走行中も可)')}
-                  <button onClick={p.resetVias} disabled={!p.vias.length}>経由地リセット</button>
+                  <button onClick={p.resetVias} disabled={!p.vias.length}>経由地リセット(最短経路に戻す)</button>
                   <button onClick={p.resetDest} disabled={!p.dest}>目的地リセット</button>
                 </div>
                 <h4>許容範囲 P2</h4>
@@ -190,6 +190,10 @@ export default function Panel(p) {
                 <label className="row"><span>Anthropic APIキー</span>
                   <input type="password" autoComplete="off" placeholder="sk-ant-..." value={p.apiKey} onChange={(e) => p.setApiKey(e.target.value.trim())} /></label>
                 <p className="muted">キーはこの端末のブラウザにだけ保存されます(「設定を初期化」では消えません)。共用の端末では入力しないでください。</p>
+                <h4>ストリートビュー(Mapillary)</h4>
+                <label className="row"><span>Mapillaryトークン</span>
+                  <input type="password" autoComplete="off" placeholder="MLY|..." value={p.mlyToken} onChange={(e) => p.setMlyToken(e.target.value.trim())} /></label>
+                <p className="muted">mapillary.com/dashboard/developers でアプリを登録し、クライアントトークンを入力します(無料)。この端末のブラウザにだけ保存されます。</p>
                 <h4>事前取得した地図</h4>
                 <label className="row"><span>地図ファイル</span>
                   <select value={p.prepared?.name || ''} onChange={(e) => { const m = p.maps.find((x) => x.name === e.target.value); p.loadMap(m || null); }}>
@@ -224,6 +228,8 @@ export default function Panel(p) {
                 <h4>道路</h4>
                 <Col label="経路S 色" value={st.road.routeColor} onChange={(v) => set(['road', 'routeColor'], v)} />
                 {SL('経路S 太さ', st.road.routeWidth, ['road', 'routeWidth'], 'routeWidth', 0.5)}
+                <Col label="最短経路 色" value={st.road.shortColor} onChange={(v) => set(['road', 'shortColor'], v)} />
+                {SL('最短経路 太さ', st.road.shortWidth, ['road', 'shortWidth'], 'routeWidth', 0.5)}
                 <Col label="範囲R内 色" value={st.road.inColor} onChange={(v) => set(['road', 'inColor'], v)} />
                 {SL('範囲R内 太さ', st.road.inWidth, ['road', 'inWidth'], 'roadWidth', 0.1)}
                 <Col label="範囲R外 色" value={st.road.outColor} onChange={(v) => set(['road', 'outColor'], v)} />
