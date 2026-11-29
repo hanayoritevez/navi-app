@@ -1,8 +1,25 @@
 import { useState } from 'react';
 import { POI_TYPES, DEFAULTS, setPath } from '../lib/settings.js';
 import { poiKey } from '../lib/poitypes.js';
+import { testToken } from '../lib/mapillary.js';
 
-const fmtT = (s) => (s == null || !isFinite(s) ? '-' : `${Math.floor(s / 60)}分${String(Math.round(s % 60)).padStart(2, '0')}秒`);
+function MlyTest({ token, mapBox }) {
+  const [res, setRes] = useState('');
+  const run = async () => {
+    const b = mapBox?.();
+    const lat = b ? (b[0] + b[2]) / 2 : 36.5551, lon = b ? (b[1] + b[3]) / 2 : 139.8828;
+    setRes('確認中…');
+    setRes(await testToken(token, lat, lon));
+  };
+  return (
+    <div className="row">
+      <button onClick={run}>接続テスト</button>
+      {res && <span className="muted" style={{ marginLeft: 8 }}>{res}</span>}
+    </div>
+  );
+}
+
+const fmtT =(s) => (s == null || !isFinite(s) ? '-' : `${Math.floor(s / 60)}分${String(Math.round(s % 60)).padStart(2, '0')}秒`);
 const fmtD = (m) => (m >= 1000 ? (m / 1000).toFixed(1) + ' km' : Math.round(m) + ' m');
 
 function Num({ label, value, onChange, step = 1, min = 0, max }) {
@@ -17,7 +34,7 @@ function Num({ label, value, onChange, step = 1, min = 0, max }) {
 // スライダー + 数値入力。⚙で下限/上限を変更できる
 function Slide({ label, value, onChange, limId, st, setLim, step = 1 }) {
   const [edit, setEdit] = useState(false);
-  const lim = st.limits[limId];
+  const lim = st.limits[limId] || DEFAULTS.limits[limId];
   return (
     <div className="slide">
       <div className="row">
@@ -194,6 +211,22 @@ export default function Panel(p) {
                 <label className="row"><span>Mapillaryトークン</span>
                   <input type="password" autoComplete="off" placeholder="MLY|..." value={p.mlyToken} onChange={(e) => p.setMlyToken(e.target.value.trim())} /></label>
                 <p className="muted">mapillary.com/dashboard/developers でアプリを登録し、クライアントトークンを入力します(無料)。この端末のブラウザにだけ保存されます。</p>
+                <MlyTest token={p.mlyToken} mapBox={p.mapBox} />
+                <h4>経路の操作(なぞり / 引き直し)</h4>
+                <p className="muted">経路の近くに指を置くと操作開始。動かさず「長押し」の時間が経つか、「判定距離」動かした向きが経路に対し「横向き角度」を超えると引き直し、それ以外はなぞり(ストリートビュー)になります。</p>
+                {SL('掴める距離(指) [px]', st.gesture.hitTouch, ['gesture', 'hitTouch'], 'hitPx', 1)}
+                {SL('掴める距離(マウス) [px]', st.gesture.hitMouse, ['gesture', 'hitMouse'], 'hitPx', 1)}
+                {SL('長押し [ms](0=無効)', st.gesture.longMs, ['gesture', 'longMs'], 'longMs', 50)}
+                {SL('判定距離 [px](マウスは半分)', st.gesture.movePx, ['gesture', 'movePx'], 'movePx', 1)}
+                <label className="row"><span>横に引いて引き直し</span>
+                  <input type="checkbox" checked={st.gesture.pullEdit} onChange={(e) => set(['gesture', 'pullEdit'], e.target.checked)} /></label>
+                {SL('横向き角度 [°]', st.gesture.sideDeg, ['gesture', 'sideDeg'], 'sideDeg', 1)}
+                {SL('なぞり中の追従距離 [px]', st.gesture.traceKeep, ['gesture', 'traceKeep'], 'keepPx', 5)}
+                {SL('自車の周りで掴まない半径 [px]', st.gesture.carPx, ['gesture', 'carPx'], 'carPx', 1)}
+                {SL('引き直しの取り消し距離 [px](経路に戻して離すと取り消し)', st.gesture.undoPx ?? 30, ['gesture', 'undoPx'], 'hitPx', 1)}
+                {SL('事物を囲んで経由地に: 輪が閉じたとみなす距離 [px](0=使わない)', st.gesture.lassoPx ?? 40, ['gesture', 'lassoPx'], 'hitPx', 1)}
+                {SL('端での自動スクロール 範囲 [px](0=しない)', st.gesture.edgePx ?? 48, ['gesture', 'edgePx'], 'edgePx', 1)}
+                {SL('端での自動スクロール 速さ [px/フレーム]', st.gesture.edgeSpeed ?? 12, ['gesture', 'edgeSpeed'], 'edgeSpeed', 1)}
                 <h4>事前取得した地図</h4>
                 <label className="row"><span>地図ファイル</span>
                   <select value={p.prepared?.name || ''} onChange={(e) => { const m = p.maps.find((x) => x.name === e.target.value); p.loadMap(m || null); }}>

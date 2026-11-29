@@ -23,10 +23,25 @@ export const DEFAULTS = {
   poiHidden: {}, // 1件ずつ非表示にした事物 { [poiKey]: 1 }(未設定は表示)
   graph: { auto: false, marginKm: 2, level: 'noservice' }, // グラフ化範囲: 経路からの余白[km] / 道路種別
   sim: { mult: 2 }, // 実速度に対する倍率
+  // 経路の操作: なぞり(ストリートビュー) / 引き直し(経由地追加) の判定
+  gesture: {
+    hitTouch: 44, hitMouse: 24, // 経路を掴める距離[px]
+    longMs: 500, // 動かさずこの時間[ms]押すと引き直し(0=長押し無効)
+    movePx: 12, // 向き判定までに動かす距離[px](マウスはこの半分)
+    sideDeg: 60, // 経路の向きに対しこの角度[°]を超えて動かしたら引き直し
+    pullEdit: true, // 横に引いて引き直しを使う(false=長押しのみ)
+    traceKeep: 80, // なぞり中に経路から外れても追従する距離[px]
+    carPx: 48, // 追従中、自車の周りで経路を掴まない半径[px]
+    undoPx: 30, // 引き直し中に経路からこの距離[px]以内へ戻して離すと取り消し
+    edgePx: 48, // 操作中、画面の端からこの距離[px]以内に指が来たら地図を自動スクロール(0=しない)
+    edgeSpeed: 12, // 自動スクロールの最大速さ[px/フレーム]
+    lassoPx: 40, // 引き直し中、指の軌跡がこの距離[px]以内まで戻ったら輪が閉じたとみなし、中の事物を経由地にする(0=使わない)
+  },
   // スライダーの [下限, 上限] (開発設定で変更可)
   limits: {
     p1: [0, 3000], p2: [0, 1800], uturn: [0, 300], uturnLink: [0, 200], uturnAng: [90, 270], marginKm: [0.3, 10], routeWidth: [1, 20], roadWidth: [0.5, 10],
     tileOpacity: [0, 1], poiSize: [0, 40], poiBlur: [0, 40], poiDim: [0, 100], labelSize: [6, 30], simMult: [0.1, 20],
+    hitPx: [0, 100], longMs: [0, 2000], movePx: [3, 40], sideDeg: [10, 89], keepPx: [20, 200], carPx: [0, 150], edgePx: [0, 150], edgeSpeed: [1, 40],
   },
 };
 

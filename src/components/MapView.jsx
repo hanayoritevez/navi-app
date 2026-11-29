@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { POI_TYPES, dimColor } from '../lib/settings.js';
+import { POI_TYPES, DEFAULTS, dimColor } from '../lib/settings.js';
 import { poiInside } from '../lib/graph.js';
-import { nearestOnLine } from '../lib/geo.js';
+import { nearestOnLine, bearing, hav } from '../lib/geo.js';
 
 // ---- Canvas overlay (道路・経路・事物をまとめて描画) ----
 const NaviLayer = L.Layer.extend({
@@ -134,12 +134,52 @@ function drawScene(ctx, projRaw, size, sc) {
     }
   }
 
-  // 経路の直接操作: 長押しした地点から指/カーソルまでの線
+  // 経路をつまんだ瞬間の目印
+  if (sc.grab && !sc.edit) {
+    const g = proj(sc.grab[0], sc.grab[1]);
+    ctx.save(); ctx.beginPath(); ctx.arc(g.x, g.y, 16, 0, 6.2832);
+    ctx.fillStyle = 'rgba(245,158,11,.35)'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#f59e0b'; ctx.stroke(); ctx.restore();
+  }
+  // 経路の直接操作: つまんだ地点から指/カーソルまでの線
   if (sc.edit) {
+    // 経路に戻している(離すと取り消し)ときは灰色+✕
     const p = proj(sc.edit.from[0], sc.edit.from[1]), q = proj(sc.edit.to[0], sc.edit.to[1]);
-    ctx.save(); ctx.lineCap = 'round'; ctx.lineWidth = st.road.routeWidth; ctx.strokeStyle = '#f59e0b'; ctx.setLineDash([10, 6]);
-    ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke(); ctx.setLineDash([]);
-    ctx.beginPath(); ctx.arc(q.x, q.y, 11, 0, 6.2832); ctx.fillStyle = '#f59e0b'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.stroke();
+    const col = sc.edit.cancel ? '#9ca3af' : '#f59e0b', poi = !sc.edit.cancel && sc.edit.poi;
+    ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    // 指の軌跡(投げ縄)
+    if (sc.edit.path?.length > 1) {
+      ctx.globalAlpha = 0.5; ctx.lineWidth = 2; ctx.strokeStyle = col; ctx.beginPath();
+      sc.edit.path.forEach((a, i) => { const t = proj(a[0], a[1]); i ? ctx.lineTo(t.x, t.y) : ctx.moveTo(t.x, t.y); });
+      ctx.lineTo(q.x, q.y); ctx.stroke(); ctx.globalAlpha = 1;
+    }
+    // 経由地になる先: 囲んだ事物があればその事物、なければ指の位置
+    const v = poi ? proj(poi.lat, poi.lon) : q;
+    ctx.lineWidth = st.road.routeWidth; ctx.strokeStyle = col; ctx.setLineDash([10, 6]);
+    ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(v.x, v.y); ctx.stroke(); ctx.setLineDash([]);
+    if (poi) {
+      ctx.beginPath(); ctx.arc(v.x, v.y, 16, 0, 6.2832); ctx.lineWidth = 3; ctx.strokeStyle = '#f59e0b'; ctx.stroke();
+      ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+      ctx.lineWidth = 4; ctx.strokeStyle = '#000'; const label = '経由: ' + (poi.name || '(名前なし)');
+      ctx.strokeText(label, v.x, v.y - 20); ctx.fillStyle = '#fbbf24'; ctx.fillText(label, v.x, v.y - 20);
+    }
+    // どこに挿入されるか(ドラッグを始めた地点の経路上の位置で決まる)を指の下に表示
+    {
+      const vd = route?.viaD || [], prog = progress || 0, d = sc.edit.d ?? 0;
+      const rest = vd.map((x, i) => i).filter((i) => vd[i] > prog + 30); // 未通過の経由地
+      const k = rest.find((i) => vd[i] > d);
+      const text = sc.edit.cancel ? '離すと取り消し'
+        : !rest.length ? '経由地として追加'
+          : k === undefined ? `経由地${rest[rest.length - 1] + 1}の後に追加`
+            : k === rest[0] ? `経由地${k + 1}の前に追加`
+              : `経由地${k}と${k + 1}の間に追加`;
+      ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      ctx.lineWidth = 4; ctx.strokeStyle = '#000'; ctx.strokeText(text, q.x, q.y + 16);
+      ctx.fillStyle = sc.edit.cancel ? '#d1d5db' : '#fbbf24'; ctx.fillText(text, q.x, q.y + 16);
+    }
+    ctx.beginPath(); ctx.arc(q.x, q.y, 11, 0, 6.2832); ctx.fillStyle = col; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.stroke();
+    if (sc.edit.cancel) {
+      ctx.beginPath(); ctx.moveTo(q.x - 5, q.y - 5); ctx.lineTo(q.x + 5, q.y + 5); ctx.moveTo(q.x + 5, q.y - 5); ctx.lineTo(q.x - 5, q.y + 5); ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -163,32 +203,37 @@ function drawScene(ctx, projRaw, size, sc) {
   }
 }
 
-export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, onEdit, onEditEnd }) {
+export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, onEditEnd, onGesture }) {
   const elRef = useRef(null);
   const mapRef = useRef(null);
   const layerRef = useRef(null);
   const tileRef = useRef(null);
   const wasFollow = useRef(false);
-  const stateRef = useRef({ touches: 0, zooming: false, dragging: false, pinched: false, released: false, start: null });
+  const stateRef = useRef({ touches: 0, zooming: false, dragging: false, gesture: false, pinched: false, released: false, start: null });
   const sceneRef = useRef(scene);
   const clickRef = useRef(onClick);
   const dragRef = useRef(onDragStart);
   const traceRef = useRef(onTrace);
-  const editRef = useRef(onEdit);
   const editEndRef = useRef(onEditEnd);
-  sceneRef.current = scene; clickRef.current = onClick; dragRef.current = onDragStart; traceRef.current = onTrace; editRef.current = onEdit; editEndRef.current = onEditEnd;
+  const gestureRef = useRef(onGesture); // 経路操作の開始(true)・終了(false)
+  const liveRef = useRef({ edit: null, grab: null }); // 操作中のプレビュー(state を通さない)
+  sceneRef.current = scene; clickRef.current = onClick; dragRef.current = onDragStart; traceRef.current = onTrace; editEndRef.current = onEditEnd; gestureRef.current = onGesture;
 
   useEffect(() => {
     const map = L.map(elRef.current, { zoomControl: false, preferCanvas: true, touchZoom: 'center', scrollWheelZoom: 'center', doubleClickZoom: 'center' }).setView([35.681, 139.767], 13);
     L.control.zoom({ position: 'bottomright' }).addTo(map);
-    layerRef.current = new NaviLayer((ctx, proj, size) => drawScene(ctx, proj, size, sceneRef.current)).addTo(map);
+    layerRef.current = new NaviLayer((ctx, proj, size) => drawScene(ctx, proj, size, { ...sceneRef.current, ...liveRef.current })).addTo(map);
+    let raf = 0;
+    const requestRedraw = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; layerRef.current?.redraw(); }); };
     // 画面上の点 → 緯度経度(描画の回転を戻す)
     const unrotate = (pt) => {
       const rot = sceneRef.current.rot || 0, sz = map.getSize(), cx = sz.x / 2, cy = sz.y / 2;
       const dx = pt.x - cx, dy = pt.y - cy, c = Math.cos(-rot), sn = Math.sin(-rot);
       return map.containerPointToLatLng([cx + dx * c - dy * sn, cy + dx * sn + dy * c]);
     };
+    let suppressClick = 0; // なぞり・経路操作の直後に来る click は無視
     map.on('click', (e) => {
+      if (Date.now() - suppressClick < 400) return;
       const rot = sceneRef.current.rot || 0, sz = map.getSize(), cx = sz.x / 2, cy = sz.y / 2;
       const ll = unrotate(e.containerPoint);
       // タップ位置に近い事物(表示中のもの)を拾う
@@ -205,52 +250,192 @@ export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, 
       }
       clickRef.current?.({ lat: ll.lat, lon: ll.lng, poi: best });
     });
-    // 経路Sの近く(約30px以内)の操作:
-    //  ・タップ/なぞり → その地点のストリートビューを表示・追従
-    //  ・長押し(動かさず約0.5秒)→ 経路を直接操作。動かした方向に線を引き、離した位置を経由地にする
-    const LONG_MS = 500, MOVE_PX = 8, MIN_EDIT_PX = 15;
-    let tracing = false, editing = null, timer = 0, down = null, from = null;
+    // 経路Sの近く(settings.gesture.hitTouch/hitMouse 以内)の操作:
+    //  ・タップ/経路に沿ってなぞる → その地点のストリートビューを表示・追従
+    //  ・経路から横へ引っ張る(sideDeg 超)、または長押し(longMs)→ 経路を直接操作。離した位置を経由地にする
+    // 数値は開発設定で調整でき、都度 sceneRef から読むので即反映される
+    // 描画中のプレビューは React の state を通さずキャンバスを直接再描画して軽くする
+    const MIN_EDIT_PX = 15;
+    // 保存済みの古い設定に項目が無くても既定値で動くようにする
+    const G = () => ({ ...DEFAULTS.gesture, ...sceneRef.current.settings.gesture });
+    let gs = null; // { id, state: 'pending'|'trace'|'edit', from, down, timer }
+    const live = liveRef.current;
     const llAt = (ev) => { const r = map.getContainer().getBoundingClientRect(); return unrotate(L.point(ev.clientX - r.left, ev.clientY - r.top)); };
-    const traceAt = (ev, force) => {
-      const r = sceneRef.current.route;
+    const hitRoute = (ev, tolPx) => {
+      const sc = sceneRef.current, r = sc.route;
       if (!r) return null;
-      const ll = llAt(ev);
-      const n = nearestOnLine(r.geometry, r.cum, [ll.lat, ll.lng]);
+      const ll = llAt(ev), p = [ll.lat, ll.lng];
       const mpp = (156543.03 * Math.cos((ll.lat * Math.PI) / 180)) / 2 ** map.getZoom();
-      if (!n || n.dist > 30 * mpp) return null;
-      traceRef.current?.({ lat: n.pt[0], lon: n.pt[1], heading: n.heading }, force);
+      // 追従中は自車の周りを地図操作用に空けておく(自車は常に経路上にいるため)
+      if (!gs && sc.follow && sc.pos && hav(p, sc.pos) < G().carPx * mpp) return null;
+      const n = nearestOnLine(r.geometry, r.cum, p);
+      if (!n || n.dist > tolPx * mpp) return null;
+      if (!gs && sc.progress > 0 && n.d < sc.progress) return null; // 通過済みの区間は掴めない
       return n;
     };
-    const finish = () => { clearTimeout(timer); tracing = false; editing = null; down = null; map.dragging.enable(); };
+    const traceAt = (ev, force) => {
+      const n = hitRoute(ev, gs && gs.state === 'trace' ? Math.max(G().traceKeep, gs.tol) : gs?.tol || G().hitTouch); // なぞり中は多少外れても追従
+      if (n) traceRef.current?.({ lat: n.pt[0], lon: n.pt[1], heading: n.heading }, force);
+      return n;
+    };
+    const startEdit = (ev) => {
+      if (!gs) return;
+      clearTimeout(gs.timer); gs.timer = 0; gs.state = 'edit';
+      const ll = ev ? llAt(ev) : null;
+      live.edit = { from: gs.from.pt, d: gs.from.d, to: ll ? [ll.lat, ll.lng] : gs.from.pt, cancel: ll ? !!hitRoute(ev, G().undoPx) : true, path: [gs.from.pt], poi: null };
+      try { navigator.vibrate?.(15); } catch { /* noop */ }
+      requestRedraw();
+    };
+    const finish = () => {
+      if (gs) clearTimeout(gs.timer);
+      const was = !!gs;
+      gs = null; lastEv = null; live.edit = null; live.grab = null; map.dragging.enable(); requestRedraw();
+      if (was) { stateRef.current.gesture = false; stateRef.current.recenter?.(); gestureRef.current?.(false); }
+    };
+    // 引き直し中のストリートビュー: 指の位置の写真。向きは掴んだ地点→指の方向。取り消し位置なら経路上の最寄り点
+    const editTrace = (ev) => {
+      const e = live.edit;
+      if (!e) return;
+      if (e.cancel) { traceAt(ev); return; }
+      traceRef.current?.({ lat: e.to[0], lon: e.to[1], heading: bearing(e.from, e.to) });
+    };
+    // 画面の端に指を持っていくと、その方向へ地図を自動スクロール(なぞり・引き直し中)
+    let lastEv = null, edgeRaf = 0;
+    const edgeTick = () => {
+      edgeRaf = 0;
+      if (!gs || !lastEv || (gs.state !== 'edit' && gs.state !== 'trace')) return;
+      const g = G(), r = mel.getBoundingClientRect();
+      if (!(g.edgePx > 0)) return;
+      let top = r.top;
+      // スマホでは写真の窓が上部を覆うので、その下端を上端とみなす
+      const sw = document.querySelector('.svwin:not(.hide)');
+      if (sw) { const s = sw.getBoundingClientRect(); if (s.width >= r.width * 0.9 && s.top <= r.top + 1) top = Math.max(top, s.bottom); }
+      const E = g.edgePx, f = (d) => (d < E ? Math.min(1, (E - d) / E) : 0);
+      const vx = (f(r.right - lastEv.clientX) - f(lastEv.clientX - r.left)) * g.edgeSpeed;
+      const vy = (f(r.bottom - lastEv.clientY) - f(lastEv.clientY - top)) * g.edgeSpeed;
+      if (!vx && !vy) return;
+      // 画面上の向き → 回転前の地図の向き
+      const rot = sceneRef.current.rot || 0, c = Math.cos(-rot), s = Math.sin(-rot);
+      map.panBy([vx * c - vy * s, vx * s + vy * c], { animate: false });
+      onMove(lastEv); // 地図が動いた分、指の下の地点を更新
+      if (!edgeRaf) edgeRaf = requestAnimationFrame(edgeTick);
+    };
     const mel = map.getContainer();
     mel.addEventListener('contextmenu', (ev) => { if (sceneRef.current.svMode) ev.preventDefault(); });
+    // 経路を掴んでいる間は、タッチ/マウスのイベントを地図(Leaflet)へ一切渡さない → 地図が一緒に動かない。
+    // pointer 系は自前の処理で使うので止めない(下の pointerdown/move/up は同じ要素の capture で先に受ける)
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'mousedown', 'mousemove', 'mouseup', 'wheel']) {
+      mel.addEventListener(type, (ev) => {
+        if (!gs) return;
+        ev.stopPropagation();
+        if (ev.cancelable && type !== 'touchend' && type !== 'mouseup') ev.preventDefault();
+      }, { capture: true, passive: false });
+    }
     mel.addEventListener('pointerdown', (ev) => {
-      if (!sceneRef.current.svMode || (ev.target.closest && ev.target.closest('.leaflet-control'))) return;
-      const n = traceAt(ev);
+      if (gs) { finish(); return; } // 2本目の指(ピンチ)は通常の地図操作へ
+      if (!sceneRef.current.svMode || ev.button > 0 || (ev.target.closest && ev.target.closest('.leaflet-control'))) return;
+      const g = G(), mouse = ev.pointerType === 'mouse';
+      const tol = mouse ? g.hitMouse : g.hitTouch;
+      const n = hitRoute(ev, tol);
       if (!n) return;
-      tracing = true; from = n; down = { x: ev.clientX, y: ev.clientY };
+      gs = { id: ev.pointerId, state: 'pending', from: n, tol, move: mouse ? g.movePx / 2 : g.movePx, down: { x: ev.clientX, y: ev.clientY } };
+      gs.timer = g.longMs > 0 ? setTimeout(() => startEdit(null), g.longMs) : 0;
+      map.stop(); // 直前のドラッグの慣性移動も止める
+      live.grab = n.pt; requestRedraw();
       map.dragging.disable();
-      timer = setTimeout(() => { // 長押し成立: ストリートビューから経路編集へ
-        tracing = false; editing = { to: n.pt };
-        editRef.current?.({ from: n.pt, to: n.pt });
-      }, LONG_MS);
+      stateRef.current.gesture = true; // 操作中は自車への再センタリングを止め、経路が指の下から逃げないようにする
+      try { mel.setPointerCapture(ev.pointerId); } catch { /* noop */ }
+      // 掴んだ時点で写真の窓を開き、掴んだ地点の写真を読み込み始める
+      gestureRef.current?.(true);
+      traceRef.current?.({ lat: n.pt[0], lon: n.pt[1], heading: n.heading }, true);
     }, true);
+    // 投げ縄: 軌跡の終点が、以前の軌跡の点に lassoPx 以内まで戻ってきたら輪が閉じたとみなし、
+    // その輪の中にある表示中の事物のうち、一覧(種類の順→名前順)の先頭を返す
+    const findLasso = (path) => {
+      const g = G(), E = g.lassoPx;
+      if (!(E > 0) || path.length < 6) return null;
+      const P = path.map((p) => map.latLngToContainerPoint(p)); // 回転前の画面座標(内外判定は回転に関係しない)
+      const n = P.length, end = P[n - 1], L = [0];
+      for (let i = 1; i < n; i++) L.push(L[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y));
+      let s = -1;
+      for (let i = 0; i < n - 2; i++) {
+        if (L[n - 1] - L[i] > E * 3 && Math.hypot(P[i].x - end.x, P[i].y - end.y) < E) { s = i; break; }
+      }
+      if (s < 0) return null;
+      const poly = P.slice(s);
+      const inside = (x, y) => {
+        let c = false;
+        for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+          const a = poly[i], b = poly[j];
+          if ((a.y > y) !== (b.y > y) && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) c = !c;
+        }
+        return c;
+      };
+      const sc = sceneRef.current;
+      for (const t of POI_TYPES) { // 種類の順
+        if (!sc.settings.poi[t.key]?.enabled) continue;
+        const hits = (sc.pois[t.key] || []).filter((q) => { const p = map.latLngToContainerPoint([q.lat, q.lon]); return inside(p.x, p.y); });
+        if (!hits.length) continue;
+        hits.sort((a, b) => (a.name || '￿').localeCompare(b.name || '￿', 'ja')); // 一覧と同じ名前順
+        const q = hits[0];
+        return lassoCache.get(q) || (lassoCache.set(q, { lat: q.lat, lon: q.lon, name: q.name, type: t.key }), lassoCache.get(q));
+      }
+      return null;
+    };
+    const lassoCache = new WeakMap(); // 同じ事物は同じオブジェクトを返す(選び直し判定用)
+    const onMove = (ev) => {
+      if (gs.state === 'edit') {
+        // 指を経路に戻したら取り消し扱い(離しても経路は変わらない)。境目をまたいだら軽く振動
+        const ll = llAt(ev), cancel = !!hitRoute(ev, G().undoPx);
+        if (cancel !== !!live.edit?.cancel) { try { navigator.vibrate?.(10); } catch { /* noop */ } }
+        const prev = live.edit || { path: [gs.from.pt], poi: null };
+        const to = [ll.lat, ll.lng], path = prev.path;
+        // 指の軌跡を記録(画面上で4px以上動いたら1点)
+        const lp = map.latLngToContainerPoint(path[path.length - 1]), cp = map.latLngToContainerPoint(to);
+        if (Math.hypot(lp.x - cp.x, lp.y - cp.y) > 4) path.push(to);
+        live.edit = { from: gs.from.pt, d: gs.from.d, to, cancel, path, poi: prev.poi };
+        // 軌跡で事物を囲んだら、その事物を経由地の候補にする(後から別の事物を囲めば置き換え)
+        const hit = findLasso(path);
+        if (hit && hit !== prev.poi) { live.edit.poi = hit; try { navigator.vibrate?.([10, 40, 10]); } catch { /* noop */ } }
+        requestRedraw();
+        editTrace(ev);
+        return;
+      }
+      if (gs.state === 'pending') {
+        if (Math.hypot(ev.clientX - gs.down.x, ev.clientY - gs.down.y) <= gs.move) return;
+        // 動かし始めの向きで判定: 経路に対して横向き(sideDeg 超) → 経路を引っ張る / 沿う向き → なぞる
+        const g = G();
+        if (g.pullEdit) {
+          const ll = llAt(ev);
+          const b = bearing(gs.from.pt, [ll.lat, ll.lng]);
+          const diff = Math.abs(((b - gs.from.heading) % 180 + 180) % 180);
+          const side = Math.min(diff, 180 - diff);
+          if (side > g.sideDeg) { startEdit(ev); return; }
+        }
+        clearTimeout(gs.timer); gs.timer = 0; gs.state = 'trace'; live.grab = null; requestRedraw();
+      }
+      traceAt(ev);
+    };
     mel.addEventListener('pointermove', (ev) => {
-      if (editing) { const ll = llAt(ev); editing.to = [ll.lat, ll.lng]; editRef.current?.({ from: from.pt, to: editing.to }); return; }
-      if (!tracing) return;
-      if (timer && Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > MOVE_PX) { clearTimeout(timer); timer = 0; }
-      if (!timer) traceAt(ev);
+      if (!gs || ev.pointerId !== gs.id) return;
+      lastEv = { clientX: ev.clientX, clientY: ev.clientY };
+      onMove(ev);
+      if (gs && (gs.state === 'edit' || gs.state === 'trace') && !edgeRaf) edgeRaf = requestAnimationFrame(edgeTick);
     });
-    mel.addEventListener('pointerup', (ev) => {
-      if (editing) {
-        const a = map.latLngToContainerPoint(from.pt), b = map.latLngToContainerPoint(editing.to);
-        const to = editing.to, d = from.d;
-        editRef.current?.(null);
-        if (Math.hypot(a.x - b.x, a.y - b.y) >= MIN_EDIT_PX) editEndRef.current?.({ lat: to[0], lon: to[1], d });
-      } else if (tracing) traceAt(ev, true);
+    const onUp = (ev) => {
+      if (!gs || ev.pointerId !== gs.id) return;
+      if (gs.state === 'edit' && live.edit) {
+        const a = map.latLngToContainerPoint(gs.from.pt), b = map.latLngToContainerPoint(live.edit.to);
+        const to = live.edit.to, d = gs.from.d;
+        const poi = live.edit.poi;
+        if (!live.edit.cancel && (poi || Math.hypot(a.x - b.x, a.y - b.y) >= MIN_EDIT_PX)) editEndRef.current?.({ lat: to[0], lon: to[1], d, poi });
+        suppressClick = Date.now();
+      } else if (gs.state === 'trace') { traceAt(ev, true); suppressClick = Date.now(); }
+      else traceAt(ev, true); // タップ
       finish();
-    });
-    mel.addEventListener('pointercancel', () => { if (editing) editRef.current?.(null); finish(); });
+    };
+    mel.addEventListener('pointerup', onUp);
+    mel.addEventListener('pointercancel', (ev) => { if (gs && ev.pointerId === gs.id) finish(); });
     // 追従中の縮尺変更: ズーム中は自車への再センタリングを止め、終了後に中心へ戻す。
     // ピンチ操作(複数指)やわずかな指のズレでは追従を解除しない。
     const st = stateRef.current;
@@ -262,7 +447,7 @@ export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, 
     el.addEventListener('touchcancel', onTouch, { passive: true });
     const recenter = () => {
       const sc = sceneRef.current;
-      if (sc.follow && sc.pos && !st.zooming && !st.dragging) map.setView(sc.pos, map.getZoom(), { animate: false });
+      if (sc.follow && sc.pos && !st.zooming && !st.dragging && !st.gesture) map.setView(sc.pos, map.getZoom(), { animate: false });
     };
     st.recenter = recenter;
     map.on('zoomstart', () => { st.zooming = true; });
@@ -295,7 +480,7 @@ export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, 
   useEffect(() => {
     const m = mapRef.current;
     const st = stateRef.current;
-    if (scene.follow && scene.pos && !st.zooming && !st.dragging) {
+    if (scene.follow && scene.pos && !st.zooming && !st.dragging && !st.gesture) {
       const z = wasFollow.current ? m.getZoom() : Math.max(m.getZoom(), 16);
       m.setView(scene.pos, z, { animate: false });
     }

@@ -43,7 +43,15 @@ export default function App() {
   const apiRef = useRef(null);
   const [maps, setMaps] = useState([]); // 事前取得済み地図の一覧
   const [prepared, setPrepared] = useState(null); // 読み込み済みの地図データ
-  useEffect(() => { fetchIndex().then(setMaps); }, []);
+  // 起動時は既定の地図(宇都宮)を読み込んでおく
+  const DEFAULT_MAP = 'tochigi_utsunomiya_map';
+  useEffect(() => {
+    fetchIndex().then((list) => {
+      setMaps(list);
+      const d = list.find((m) => m.name === DEFAULT_MAP);
+      if (d) loadMap(d);
+    });
+  }, []); // eslint-disable-line
   const [followUser, setFollowUser] = useState(true); // ナビ中に自車へ追従するか(ドラッグで解除)
   const keepRun = useRef(false); // シミュレーション中の再探索では走行を継続
   const keepLeft = settings.routing.algo === 'keepLeft';
@@ -159,9 +167,8 @@ export default function App() {
     return out;
   }, [pois, settings.poiHidden]);
   // ストリートビュー(経路Sをなぞった地点の道路写真)
-  const [svOn, setSvOn] = useState(false); // 窓の表示(経路をなぞると開き、✕で閉じる)
+  const [svOn, setSvOn] = useState(false); // 窓の表示(経路を操作している間だけ)
   const [sv, setSv] = useState(null); // {lat, lon, heading}
-  const [edit, setEdit] = useState(null); // 長押しで経路を引いている最中 {from, to}
   const [mlyToken, setMlyTokenState] = useState(loadMlyToken);
   const setMlyToken = (k) => { setMlyTokenState(k); saveMlyToken(k); };
   const svLast = useRef({ t: 0, p: null });
@@ -169,7 +176,7 @@ export default function App() {
     const l = svLast.current, now = Date.now();
     if (!force && (now - l.t < 250 || (l.p && hav(l.p, [p.lat, p.lon]) < 10))) return;
     svLast.current = { t: now, p: [p.lat, p.lon] };
-    setSv(p); setSvOn(true);
+    setSv(p);
   };
   useEffect(() => { if (!route) { setSvOn(false); setSv(null); } }, [route]);
   // AIアシスタント(プロンプトで開発設定を調整)
@@ -332,10 +339,12 @@ export default function App() {
   const clearVias = () => changeVias(() => []);
   const addVia = (v) => changeVias((list) => [...list, v]);
   // 経路上の距離位置 d の並びに合わせて経由地を挿入(長押しで経路を直接操作)
-  const addViaAt = ({ lat, lon, d }) => changeVias((list, idxs) => {
+  // poi があれば(事物を囲んで選んだ場合)その事物を経由地にする
+  const addViaAt = ({ lat, lon, d, poi }) => changeVias((list, idxs) => {
     const k = idxs.findIndex((i) => route.viaD[i] > d);
     const at = k < 0 ? list.length : k;
-    return [...list.slice(0, at), { lat, lon }, ...list.slice(at)];
+    const v = poi ? { lat: poi.lat, lon: poi.lon, name: poi.name, type: poi.type } : { lat, lon };
+    return [...list.slice(0, at), v, ...list.slice(at)];
   });
   const removeVia = (idx) => changeVias((list, idxs) => list.filter((_, k) => idxs[k] !== idx));
 
@@ -384,7 +393,7 @@ export default function App() {
   }, [route, bucket]); // eslint-disable-line
   const rot = follow && settings.map.headingUp ? (-heading * Math.PI) / 180 : 0;
 
-  const scene = { markers, follow, heading, rot, pos, graph: gs?.graph, range: rangeOk, route, progress, shortRoute, pois: shownPois, settings, fitKey, areaBox: area, draftBox: null, edit, svMode: !!route && !mode && !follow };
+  const scene = { markers, follow, heading, rot, pos, graph: gs?.graph, range: rangeOk, route, progress, shortRoute, pois: shownPois, settings, fitKey, areaBox: area, draftBox: null, svMode: !!route && !mode };
 
   const counts = useMemo(() => {
     const c = { in: 0, out: 0 };
@@ -398,8 +407,9 @@ export default function App() {
 
   return (
     <>
-      <MapView scene={scene} onClick={onMapClick} apiRef={apiRef} onDragStart={() => navigating && setFollowUser(false)} onTrace={onTrace} onEdit={setEdit} onEditEnd={addViaAt} />
-      {svOn && <StreetViewWindow token={mlyToken} target={sv} onClose={() => setSvOn(false)} />}
+      <MapView scene={scene} onClick={onMapClick} apiRef={apiRef} onDragStart={() => navigating && setFollowUser(false)} onTrace={onTrace} onEditEnd={addViaAt} onGesture={setSvOn} />
+      {/* 一度開いたら隠すだけにして、ビューアを作り直さない(再表示を速くする) */}
+      {route && sv && <StreetViewWindow token={mlyToken} target={sv} show={svOn} />}
       {(cur || dest || vias.length > 0) && (
         <div className="stopcards">
           {[
@@ -445,7 +455,7 @@ export default function App() {
         status={status}
         area={area} clearArea={() => { setArea(null); setCorner(null); }} useView={useView} importOsm={importOsm} maps={maps} prepared={prepared} loadMap={loadMap} buildArea={() => buildArea()} building={building}
         poiAll={poiRaw.data} setHidden={setHidden}
-        mlyToken={mlyToken} setMlyToken={setMlyToken} apiKey={apiKey} setApiKey={setApiKey} aiBusy={aiBusy} aiResult={aiResult} aiUndo={aiUndo} askAssistant={askAssistant} undoAssistant={undoAssistant} panTo={(la, lo) => { if (navigating) setFollowUser(false); apiRef.current?.panTo(la, lo); }}
+        mlyToken={mlyToken} setMlyToken={setMlyToken} mapBox={() => apiRef.current?.getBox()}apiKey={apiKey} setApiKey={setApiKey} aiBusy={aiBusy} aiResult={aiResult} aiUndo={aiUndo} askAssistant={askAssistant} undoAssistant={undoAssistant} panTo={(la, lo) => { if (navigating) setFollowUser(false); apiRef.current?.panTo(la, lo); }}
       />
     </>
   );
