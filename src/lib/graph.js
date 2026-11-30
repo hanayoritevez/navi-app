@@ -415,6 +415,39 @@ export function snapArcs(g, la, lo, maxM = 250, both = false) {
   return { arcs: [bside >= 0 ? best : other], d: bd };
 }
 
+/** 点に最も近い道路区間上の点 [lat, lon](maxM 以内に道路が無ければ null) */
+export function nearestRoadPoint(g, la, lo, maxM = 500) {
+  const A = g.arc;
+  const cx = Math.floor((lo + 180) / CELL), cy = Math.floor((la + 90) / CELL);
+  const kx = mPerLon(la);
+  const ring = Math.max(1, Math.ceil(maxM / (CELL * Math.min(mPerLat, kx))));
+  let bd = Infinity, bp = null;
+  const seen = new Set();
+  const test = (e) => {
+    const sg = A.seg[e];
+    if (seen.has(sg)) return;
+    seen.add(sg);
+    const u = A.from[e], v = A.to[e];
+    const ux = (g.lon[u] - lo) * kx, uy = (g.lat[u] - la) * mPerLat;
+    const dx = (g.lon[v] - g.lon[u]) * kx, dy = (g.lat[v] - g.lat[u]) * mPerLat;
+    const L = dx * dx + dy * dy || 1;
+    const t = Math.min(1, Math.max(0, -(ux * dx + uy * dy) / L));
+    const d = Math.hypot(ux + dx * t, uy + dy * t);
+    if (d < bd) { bd = d; bp = [g.lat[u] + (g.lat[v] - g.lat[u]) * t, g.lon[u] + (g.lon[v] - g.lon[u]) * t]; }
+  };
+  for (let dx = -ring; dx <= ring; dx++) {
+    for (let dy = -ring; dy <= ring; dy++) {
+      const a = g.grid.get(cellKey(cx + dx, cy + dy));
+      if (!a) continue;
+      for (const i of a) {
+        for (let s = g.fwd.off[i]; s < g.fwd.off[i + 1]; s++) test(g.fwd.eid[s]);
+        for (let s = g.rev.off[i]; s < g.rev.off[i + 1]; s++) test(g.rev.eid[s]);
+      }
+    }
+  }
+  return bp && bd <= maxM ? bp : null;
+}
+
 // 経路上の距離 d[m] にある弧の、arcPath 上の位置
 export function arcIndexAt(route, d) {
   const c = route.cum;

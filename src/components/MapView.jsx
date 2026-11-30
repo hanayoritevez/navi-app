@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { POI_TYPES, DEFAULTS, dimColor } from '../lib/settings.js';
-import { poiInside } from '../lib/graph.js';
+import { poiInside, nearestRoadPoint } from '../lib/graph.js';
 import { nearestOnLine, bearing, hav } from '../lib/geo.js';
 
 // ---- Canvas overlay (道路・経路・事物をまとめて描画) ----
@@ -144,7 +144,7 @@ function drawScene(ctx, projRaw, size, sc) {
   if (sc.edit) {
     // 経路に戻している(離すと取り消し)ときは灰色+✕
     const p = proj(sc.edit.from[0], sc.edit.from[1]), q = proj(sc.edit.to[0], sc.edit.to[1]);
-    const col = sc.edit.cancel ? '#9ca3af' : '#f59e0b', poi = !sc.edit.cancel && sc.edit.poi;
+    const col = sc.edit.cancel ? '#9ca3af' : '#f59e0b', picks = sc.edit.cancel ? [] : sc.edit.picks || [];
     ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     // 指の軌跡(投げ縄)
     if (sc.edit.path?.length > 1) {
@@ -152,26 +152,29 @@ function drawScene(ctx, projRaw, size, sc) {
       sc.edit.path.forEach((a, i) => { const t = proj(a[0], a[1]); i ? ctx.lineTo(t.x, t.y) : ctx.moveTo(t.x, t.y); });
       ctx.lineTo(q.x, q.y); ctx.stroke(); ctx.globalAlpha = 1;
     }
-    // 経由地になる先: 囲んだ事物があればその事物、なければ指の位置
-    const v = poi ? proj(poi.lat, poi.lon) : q;
+    // 経由地になる先: 囲んだ事物・道路上の点があればそれら(囲んだ順)、なければ指の位置
+    const vs = picks.length ? picks.map((a) => proj(a.lat, a.lon)) : [q];
     ctx.lineWidth = st.road.routeWidth; ctx.strokeStyle = col; ctx.setLineDash([10, 6]);
-    ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(v.x, v.y); ctx.stroke(); ctx.setLineDash([]);
-    if (poi) {
+    ctx.beginPath(); ctx.moveTo(p.x, p.y); vs.forEach((v) => ctx.lineTo(v.x, v.y)); ctx.stroke(); ctx.setLineDash([]);
+    picks.forEach((a, i) => {
+      const v = vs[i];
       ctx.beginPath(); ctx.arc(v.x, v.y, 16, 0, 6.2832); ctx.lineWidth = 3; ctx.strokeStyle = '#f59e0b'; ctx.stroke();
       ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-      ctx.lineWidth = 4; ctx.strokeStyle = '#000'; const label = '経由: ' + (poi.name || '(名前なし)');
+      ctx.lineWidth = 4; ctx.strokeStyle = '#000';
+      const label = (picks.length > 1 ? `経由${i + 1}: ` : '経由: ') + (a.road ? '道路上の地点' : a.name || '(名前なし)');
       ctx.strokeText(label, v.x, v.y - 20); ctx.fillStyle = '#fbbf24'; ctx.fillText(label, v.x, v.y - 20);
-    }
+    });
     // どこに挿入されるか(ドラッグを始めた地点の経路上の位置で決まる)を指の下に表示
     {
       const vd = route?.viaD || [], prog = progress || 0, d = sc.edit.d ?? 0;
       const rest = vd.map((x, i) => i).filter((i) => vd[i] > prog + 30); // 未通過の経由地
       const k = rest.find((i) => vd[i] > d);
+      const what = picks.length > 1 ? `${picks.length}地点を` : '';
       const text = sc.edit.cancel ? '離すと取り消し'
-        : !rest.length ? '経由地として追加'
-          : k === undefined ? `経由地${rest[rest.length - 1] + 1}の後に追加`
-            : k === rest[0] ? `経由地${k + 1}の前に追加`
-              : `経由地${k}と${k + 1}の間に追加`;
+        : !rest.length ? `${what}経由地として追加`
+          : k === undefined ? `${what}経由地${rest[rest.length - 1] + 1}の後に追加`
+            : k === rest[0] ? `${what}経由地${k + 1}の前に追加`
+              : `${what}経由地${k}と${k + 1}の間に追加`;
       ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
       ctx.lineWidth = 4; ctx.strokeStyle = '#000'; ctx.strokeText(text, q.x, q.y + 16);
       ctx.fillStyle = sc.edit.cancel ? '#d1d5db' : '#fbbf24'; ctx.fillText(text, q.x, q.y + 16);
@@ -282,7 +285,7 @@ export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, 
       if (!gs) return;
       clearTimeout(gs.timer); gs.timer = 0; gs.state = 'edit';
       const ll = ev ? llAt(ev) : null;
-      live.edit = { from: gs.from.pt, d: gs.from.d, to: ll ? [ll.lat, ll.lng] : gs.from.pt, cancel: ll ? !!hitRoute(ev, G().undoPx) : true, path: [gs.from.pt], poi: null };
+      live.edit = { from: gs.from.pt, d: gs.from.d, to: ll ? [ll.lat, ll.lng] : gs.from.pt, cancel: ll ? !!hitRoute(ev, G().undoPx) : true, path: [gs.from.pt], picks: [], lassoFrom: 0 };
       try { navigator.vibrate?.(15); } catch { /* noop */ }
       requestRedraw();
     };
@@ -349,16 +352,17 @@ export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, 
       gestureRef.current?.(true);
       traceRef.current?.({ lat: n.pt[0], lon: n.pt[1], heading: n.heading }, true);
     }, true);
-    // 投げ縄: 軌跡の終点が、以前の軌跡の点に lassoPx 以内まで戻ってきたら輪が閉じたとみなし、
-    // その輪の中にある表示中の事物のうち、一覧(種類の順→名前順)の先頭を返す
-    const findLasso = (path) => {
+    // 投げ縄: 軌跡の終点が、lassoFrom 以降の軌跡の点に lassoPx 以内まで戻ってきたら輪が閉じたとみなす。
+    // 輪の中に(まだ選んでいない)表示中の事物があれば、一覧(種類の順→名前順)の先頭を、
+    // 無ければ輪の中心に最も近い道路上の点を返す。閉じた輪は使い切り、続けて描いた次の輪で次の地点を選べる
+    const findLasso = (path, from, picked) => {
       const g = G(), E = g.lassoPx;
-      if (!(E > 0) || path.length < 6) return null;
+      if (!(E > 0) || path.length - from < 6) return null;
       const P = path.map((p) => map.latLngToContainerPoint(p)); // 回転前の画面座標(内外判定は回転に関係しない)
       const n = P.length, end = P[n - 1], L = [0];
       for (let i = 1; i < n; i++) L.push(L[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y));
       let s = -1;
-      for (let i = 0; i < n - 2; i++) {
+      for (let i = from; i < n - 2; i++) {
         if (L[n - 1] - L[i] > E * 3 && Math.hypot(P[i].x - end.x, P[i].y - end.y) < E) { s = i; break; }
       }
       if (s < 0) return null;
@@ -372,31 +376,48 @@ export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, 
         return c;
       };
       const sc = sceneRef.current;
+      let any = false; // 輪の中に事物はあるが、全て選択済み
       for (const t of POI_TYPES) { // 種類の順
         if (!sc.settings.poi[t.key]?.enabled) continue;
         const hits = (sc.pois[t.key] || []).filter((q) => { const p = map.latLngToContainerPoint([q.lat, q.lon]); return inside(p.x, p.y); });
         if (!hits.length) continue;
+        any = true;
         hits.sort((a, b) => (a.name || '￿').localeCompare(b.name || '￿', 'ja')); // 一覧と同じ名前順
-        const q = hits[0];
-        return lassoCache.get(q) || (lassoCache.set(q, { lat: q.lat, lon: q.lon, name: q.name, type: t.key }), lassoCache.get(q));
+        const q = hits.find((h) => !picked.some((x) => !x.road && x.lat === h.lat && x.lon === h.lon));
+        if (q) return { pick: { lat: q.lat, lon: q.lon, name: q.name, type: t.key }, end: n - 1 };
       }
-      return null;
+      if (any || !g.lassoRoad) return { pick: null, end: n - 1 };
+      // 事物が無い → 輪の中心(面積重心)に最も近い道路上の点
+      let A = 0, cx = 0, cy = 0;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const a = poly[j], b = poly[i], f = a.x * b.y - b.x * a.y;
+        A += f; cx += (a.x + b.x) * f; cy += (a.y + b.y) * f;
+      }
+      let c;
+      if (Math.abs(A) > 1) c = [cx / (3 * A), cy / (3 * A)];
+      else c = [poly.reduce((u, p) => u + p.x, 0) / poly.length, poly.reduce((u, p) => u + p.y, 0) / poly.length];
+      const ll = map.containerPointToLatLng(c);
+      const r = sc.graph ? nearestRoadPoint(sc.graph, ll.lat, ll.lng, 500) : [ll.lat, ll.lng];
+      return { pick: r ? { lat: r[0], lon: r[1], road: true } : null, end: n - 1 };
     };
-    const lassoCache = new WeakMap(); // 同じ事物は同じオブジェクトを返す(選び直し判定用)
     const onMove = (ev) => {
       if (gs.state === 'edit') {
         // 指を経路に戻したら取り消し扱い(離しても経路は変わらない)。境目をまたいだら軽く振動
         const ll = llAt(ev), cancel = !!hitRoute(ev, G().undoPx);
         if (cancel !== !!live.edit?.cancel) { try { navigator.vibrate?.(10); } catch { /* noop */ } }
-        const prev = live.edit || { path: [gs.from.pt], poi: null };
+        const prev = live.edit || { path: [gs.from.pt], picks: [], lassoFrom: 0 };
         const to = [ll.lat, ll.lng], path = prev.path;
         // 指の軌跡を記録(画面上で4px以上動いたら1点)
         const lp = map.latLngToContainerPoint(path[path.length - 1]), cp = map.latLngToContainerPoint(to);
         if (Math.hypot(lp.x - cp.x, lp.y - cp.y) > 4) path.push(to);
-        live.edit = { from: gs.from.pt, d: gs.from.d, to, cancel, path, poi: prev.poi };
-        // 軌跡で事物を囲んだら、その事物を経由地の候補にする(後から別の事物を囲めば置き換え)
-        const hit = findLasso(path);
-        if (hit && hit !== prev.poi) { live.edit.poi = hit; try { navigator.vibrate?.([10, 40, 10]); } catch { /* noop */ } }
+        live.edit = { from: gs.from.pt, d: gs.from.d, to, cancel, path, picks: prev.picks, lassoFrom: prev.lassoFrom };
+        // 軌跡で事物(または何もない道路)を囲んだら、その地点を経由地の候補に加える。
+        // 指を離さずに続けて別の場所を囲めば、囲んだ順に追加していく
+        const hit = findLasso(path, prev.lassoFrom, prev.picks);
+        if (hit) {
+          live.edit.lassoFrom = hit.end;
+          if (hit.pick) { live.edit.picks = [...prev.picks, hit.pick]; try { navigator.vibrate?.([10, 40, 10]); } catch { /* noop */ } }
+        }
         requestRedraw();
         editTrace(ev);
         return;
@@ -427,8 +448,8 @@ export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, 
       if (gs.state === 'edit' && live.edit) {
         const a = map.latLngToContainerPoint(gs.from.pt), b = map.latLngToContainerPoint(live.edit.to);
         const to = live.edit.to, d = gs.from.d;
-        const poi = live.edit.poi;
-        if (!live.edit.cancel && (poi || Math.hypot(a.x - b.x, a.y - b.y) >= MIN_EDIT_PX)) editEndRef.current?.({ lat: to[0], lon: to[1], d, poi });
+        const picks = live.edit.picks;
+        if (!live.edit.cancel && (picks.length || Math.hypot(a.x - b.x, a.y - b.y) >= MIN_EDIT_PX)) editEndRef.current?.({ lat: to[0], lon: to[1], d, picks });
         suppressClick = Date.now();
       } else if (gs.state === 'trace') { traceAt(ev, true); suppressClick = Date.now(); }
       else traceAt(ev, true); // タップ

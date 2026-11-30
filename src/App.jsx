@@ -339,12 +339,14 @@ export default function App() {
   const clearVias = () => changeVias(() => []);
   const addVia = (v) => changeVias((list) => [...list, v]);
   // 経路上の距離位置 d の並びに合わせて経由地を挿入(長押しで経路を直接操作)
-  // poi があれば(事物を囲んで選んだ場合)その事物を経由地にする
-  const addViaAt = ({ lat, lon, d, poi }) => changeVias((list, idxs) => {
+  // picks があれば(事物や道路を囲んで選んだ場合)それらを囲んだ順に経由地にし、無ければ離した位置を経由地にする
+  const addViaAt = ({ lat, lon, d, picks }) => changeVias((list, idxs) => {
     const k = idxs.findIndex((i) => route.viaD[i] > d);
     const at = k < 0 ? list.length : k;
-    const v = poi ? { lat: poi.lat, lon: poi.lon, name: poi.name, type: poi.type } : { lat, lon };
-    return [...list.slice(0, at), v, ...list.slice(at)];
+    const vs = picks?.length
+      ? picks.map((p) => (p.road ? { lat: p.lat, lon: p.lon } : { lat: p.lat, lon: p.lon, name: p.name, type: p.type }))
+      : [{ lat, lon }];
+    return [...list.slice(0, at), ...vs, ...list.slice(at)];
   });
   const removeVia = (idx) => changeVias((list, idxs) => list.filter((_, k) => idxs[k] !== idx));
 

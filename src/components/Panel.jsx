@@ -225,6 +225,8 @@ export default function Panel(p) {
                 {SL('自車の周りで掴まない半径 [px]', st.gesture.carPx, ['gesture', 'carPx'], 'carPx', 1)}
                 {SL('引き直しの取り消し距離 [px](経路に戻して離すと取り消し)', st.gesture.undoPx ?? 30, ['gesture', 'undoPx'], 'hitPx', 1)}
                 {SL('事物を囲んで経由地に: 輪が閉じたとみなす距離 [px](0=使わない)', st.gesture.lassoPx ?? 40, ['gesture', 'lassoPx'], 'hitPx', 1)}
+                <label className="row"><span>事物の無い場所を囲んだら、中心に最も近い道路上の点を経由地に</span>
+                  <input type="checkbox" checked={!!st.gesture.lassoRoad} onChange={(e) => set(['gesture', 'lassoRoad'], e.target.checked)} /></label>
                 {SL('端での自動スクロール 範囲 [px](0=しない)', st.gesture.edgePx ?? 48, ['gesture', 'edgePx'], 'edgePx', 1)}
                 {SL('端での自動スクロール 速さ [px/フレーム]', st.gesture.edgeSpeed ?? 12, ['gesture', 'edgeSpeed'], 'edgeSpeed', 1)}
                 <h4>事前取得した地図</h4>
