@@ -3,9 +3,34 @@ import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import * as z from 'zod/v4';
 import { POI_TYPES, poiKey } from './poitypes.js';
+// AIの動作ルール(方針)。src/ai-rules.md を文章で編集して振る舞いを決める
+import DEFAULT_RULES from '../ai-rules.md?raw';
+export { DEFAULT_RULES };
 
-const MODEL = 'claude-opus-5-5';
 const KEY_STORE = 'navi-anthropic-key'; // 「設定を初期化」で消えないよう設定とは別に保存
+const MODEL_STORE = 'navi-anthropic-model';
+
+export const MODELS = [
+  { id: 'claude-opus-5-5', label: 'Opus 5.5(高精度)' },
+  { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5(標準)' },
+  { id: 'claude-haiku-5-5', label: 'Haiku 5.5(速い・安い)' },
+];
+const DEFAULT_MODEL = MODELS[0].id;
+
+// APIキーの取得手順(Max/Team プランには毎月のAPIクレジットが含まれる)
+export const KEY_LINKS = {
+  credits: 'https://claude.ai/settings/billing',
+  creditsDoc: 'https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers',
+  keys: 'https://platform.claude.com/settings/keys',
+  billing: 'https://platform.claude.com/spending/billing',
+};
+
+export function loadModel() {
+  try { const m = localStorage.getItem(MODEL_STORE); return MODELS.some((x) => x.id === m) ? m : DEFAULT_MODEL; } catch { return DEFAULT_MODEL; }
+}
+export function saveModel(m) {
+  try { localStorage.setItem(MODEL_STORE, m); } catch { /* noop */ }
+}
 
 export function loadApiKey() {
   try { return localStorage.getItem(KEY_STORE) || ''; } catch { return ''; }
@@ -42,14 +67,17 @@ const SYSTEM = `あなたはカーナビアプリのアシスタントです。�
 - 事物の種類(types の key): ${POI_TYPES.map((t) => `${t.key}=${t.label}`).join(', ')}
 - filters: 種類の中で候補を個別に絞る。下の「事物カタログ」の番号で選ぶ。
 
-# 方針
-- 発話に関係する項目だけを変え、関係ない項目は null(types/filters は空配列)にする。
-- 「道沿い」「寄り道したくない」「すぐ寄れる」などは algo=keepLeft にし、uturn を大きく(180〜300)する。
-- 「お腹がすいた」「〇〇が食べたい」などは、該当する種類を表示ONにし、ジャンルの指定があれば filters の mode=only で該当しそうな候補(名前やcuisineから判断。チェーン店の業態も考慮)を選ぶ。ジャンル指定がなければ filters は使わない。
-- 求められた種類が主目的のときは、無関係な種類を表示OFFにしてよい。
-- 「全部見せて」「絞り込みを解除」などは filters の mode=all で解除する。
-- 現在の設定値はユーザーメッセージに書かれている。相対的な指示(「もう少し先」など)はそれを基準にする。
-- reply は運転中に読める短い日本語で、何を変えたかを一言で伝える。`;
+${DEFAULT_RULES}`;
+
+// 開発設定の「AIへの追加ルール」(端末ごと。「設定を初期化」では消えない)
+const RULES_STORE = 'navi-ai-rules';
+export function loadRules() {
+  try { return localStorage.getItem(RULES_STORE) || ''; } catch { return ''; }
+}
+export function saveRules(r) {
+  try { if (r.trim()) localStorage.setItem(RULES_STORE, r); else localStorage.removeItem(RULES_STORE); } catch { /* noop */ }
+}
+const extraRules = (r) => `# 追加ルール(上の方針より優先する)\n${r.trim()}`;
 
 // 現在の地図の事物を「名前+cuisine」でまとめて番号を振る。groups[key][i] = { label, keys: [poiKey...] }
 export function buildCatalog(poiData) {
@@ -82,18 +110,20 @@ function describeSettings(s) {
 }
 
 /** Claude に問い合わせて、構造化された調整案を返す */
-export async function askClaude(apiKey, text, settings, catalog) {
+export async function askClaude({ apiKey, model, rules }, text, settings, catalog) {
   const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
+  // 変わりにくい順に並べてキャッシュを効かせる: 説明+既定ルール → 追加ルール → 地図のカタログ
+  const system = [{ type: 'text', text: SYSTEM }];
+  if (rules?.trim()) system.push({ type: 'text', text: extraRules(rules) });
+  system[system.length - 1].cache_control = { type: 'ephemeral' };
+  system.push({ type: 'text', text: catalog.text, cache_control: { type: 'ephemeral' } });
   const res = await client.beta.messages.parse({
-    model: MODEL,
+    model: model || DEFAULT_MODEL,
     max_tokens: 16000,
     betas: ['server-side-fallback-2026-07-01'],
     fallbacks: 'default',
     output_config: { effort: 'low', format: betaZodOutputFormat(Schema) },
-    system: [
-      { type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } },
-      { type: 'text', text: catalog.text, cache_control: { type: 'ephemeral' } },
-    ],
+    system,
     messages: [{ role: 'user', content: `${describeSettings(settings)}\n\n# 発話\n${text}` }],
   });
   if (res.stop_reason === 'refusal') throw new Error('この内容には応答できませんでした');
@@ -101,10 +131,25 @@ export async function askClaude(apiKey, text, settings, catalog) {
   return res.parsed_output;
 }
 
+/** APIキーと残高の確認(ごく短い応答を1回だけ受け取る) */
+export async function testApiKey(apiKey, model) {
+  const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
+  await client.messages.create({
+    model: model || DEFAULT_MODEL,
+    max_tokens: 16,
+    output_config: { effort: 'low' },
+    messages: [{ role: 'user', content: 'OKとだけ返してください' }],
+  });
+}
+
+const NO_CREDIT = 'APIクレジットの残高がありません。Max/Teamプランの方は claude.ai の「設定 → 請求」で毎月のAPIクレジットを受け取れます';
+
 // API エラーを日本語の説明に
 export function errorText(e) {
   if (e instanceof Anthropic.AuthenticationError) return 'APIキーが無効です(開発設定で確認してください)';
   if (e instanceof Anthropic.PermissionDeniedError) return 'このAPIキーでは利用できません';
+  if (e instanceof Anthropic.APIError && /credit balance/i.test(e.message || '')) return NO_CREDIT;
+  if (e instanceof Anthropic.NotFoundError) return 'このAPIキーでは選んだモデルを使えません(開発設定で別のモデルを選んでください)';
   if (e instanceof Anthropic.RateLimitError) return '混み合っています。少し待ってからお試しください';
   if (e instanceof Anthropic.APIConnectionError) return 'Claude API に接続できません(ネットワークを確認してください)';
   if (e instanceof Anthropic.APIError) return `Claude API エラー(${e.status ?? '-'}): ${e.message}`;

@@ -11,7 +11,9 @@ export const DEFAULTS = {
   // リンク1→リンク3 の向きの差が uturnAngMin~uturnAngMax[度] の場合もUターンとみなす
   routing: { algo: 'osrm', uturn: 30, uturnLink: 50, uturnAngMin: 150, uturnAngMax: 210 },
   road: { routeColor: '#2f7bff', routeWidth: 5, shortColor: '#22d3ee', shortWidth: 3, inColor: '#ffffff', inWidth: 2, outColor: '#808080', outWidth: 1.5 },
-  map: { bg: '#000000', tiles: false, tileOpacity: 0.35, headingUp: true, showB: true }, // showB: 開発用のB点を表示するか
+  map: { bg: '#000000', tiles: false, tileOpacity: 0.35, headingUp: true, showB: true, buildings: true, buildingColor: '#2b2b31' }, // showB: 開発用のB点を表示するか / buildings: 読み込んだOSMの建物を描く
+  voice: { wake: 'ナビ,ねえナビ', intervalSec: 20 }, // 常時モード: 呼びかけ語(カンマ区切り) / AIへ送る間隔[秒]
+  sv: { width: 280, feather: 24 }, // ストリートビューの窓: 幅[px] / 輪郭をぼかす幅[px]
   poi: Object.fromEntries(POI_TYPES.map((t) => [t.key, {
     enabled: t.key === 'convenience' || t.key === 'fuel',
     color: t.color, // 種類ごとは色(範囲内)のみ
@@ -43,6 +45,7 @@ export const DEFAULTS = {
     p1: [0, 3000], p2: [0, 1800], uturn: [0, 300], uturnLink: [0, 200], uturnAng: [90, 270], marginKm: [0.3, 10], routeWidth: [1, 20], roadWidth: [0.5, 10],
     tileOpacity: [0, 1], poiSize: [0, 40], poiBlur: [0, 40], poiDim: [0, 100], labelSize: [6, 30], simMult: [0.1, 20],
     hitPx: [0, 100], longMs: [0, 2000], movePx: [3, 40], sideDeg: [10, 89], keepPx: [20, 200], carPx: [0, 150], edgePx: [0, 150], edgeSpeed: [1, 40],
+    svWidth: [160, 600], svFeather: [0, 80], voiceInterval: [5, 120],
   },
 };
 

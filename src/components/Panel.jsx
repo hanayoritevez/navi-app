@@ -1,7 +1,23 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { POI_TYPES, DEFAULTS, setPath } from '../lib/settings.js';
 import { poiKey } from '../lib/poitypes.js';
 import { testToken } from '../lib/mapillary.js';
+import { MODELS, KEY_LINKS, DEFAULT_RULES, testApiKey, errorText } from '../lib/assistant.js';
+import { speechSupported, startRecognizer, extractCommand } from '../lib/speech.js';
+
+function KeyTest({ apiKey, model }) {
+  const [res, setRes] = useState('');
+  const run = async () => {
+    setRes('確認中…');
+    try { await testApiKey(apiKey, model); setRes('使えます'); } catch (e) { setRes(errorText(e)); }
+  };
+  return (
+    <div className="row">
+      <button disabled={!apiKey} onClick={run} style={{ flexShrink: 0 }}>接続テスト</button>
+      {res && <span className="muted" style={{ marginLeft: 8 }}>{res}</span>}
+    </div>
+  );
+}
 
 function MlyTest({ token, mapBox }) {
   const [res, setRes] = useState('');
@@ -91,19 +107,83 @@ function PoiList({ k, list, hidden, setHidden, panTo }) {
 }
 
 // ナビ画面のプロンプトで開発設定を調整する
+// 入力方法: 文字(キーボード) / 音声(話してからボタンで送信) / 常時(呼びかけ語の発話を一定時間ごとに自動送信)
+const INPUT_STORE = 'navi-ask-input';
+const INPUTS = [['text', '⌨ 文字'], ['voice', '🎤 音声'], ['live', '🎙 常時']];
+
 function AskBox(p) {
   const [text, setText] = useState('');
-  const send = () => { if (text.trim() && !p.aiBusy) p.askAssistant(text.trim()); };
+  const [input, setInputState] = useState(() => { try { return localStorage.getItem(INPUT_STORE) || 'text'; } catch { return 'text'; } });
+  const canVoice = speechSupported();
+  const mode = canVoice ? input : 'text';
+  // 音声(1回): 話した内容をテキスト欄に入れ、確認してから送信
+  const [rec, setRec] = useState(false);
+  const [interim, setInterim] = useState('');
+  const [vErr, setVErr] = useState('');
+  const stopRef = useRef(null);
+  useEffect(() => () => stopRef.current?.(), []);
+  const stopDictation = () => { stopRef.current?.(); stopRef.current = null; };
+  const startDictation = () => {
+    setVErr('');
+    try {
+      stopRef.current = startRecognizer({
+        continuous: false,
+        onInterim: setInterim,
+        onFinal: (t) => setText((x) => (x ? x + ' ' : '') + t),
+        onError: setVErr,
+        onEnd: () => { setRec(false); setInterim(''); stopRef.current = null; },
+      });
+      setRec(true);
+    } catch (e) { setVErr(e.message); }
+  };
+  const setInput = (m) => {
+    stopDictation();
+    if (m !== 'live' && p.voice.live) p.voice.stop();
+    setInputState(m);
+    try { localStorage.setItem(INPUT_STORE, m); } catch { /* noop */ }
+  };
+  const send = () => { if (text.trim() && !p.aiBusy) { stopDictation(); p.askAssistant(text.trim()); } };
+  const v = p.voice;
   return (
     <div className="askbox">
-      <textarea rows={2} placeholder="例: 腹減った、和食が食べたい / 道沿いのコンビニないかな" value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
-      <div className="btns">
-        <button className="on" disabled={!p.apiKey || p.aiBusy || !text.trim()} onClick={send}>{p.aiBusy ? '考え中…' : '送信'}</button>
-        <button disabled={!p.aiUndo || p.aiBusy} onClick={p.undoAssistant}>元に戻す</button>
+      <div className="voice-modes">
+        {INPUTS.map(([k, l]) => (
+          <button key={k} className={mode === k ? 'on' : ''} disabled={k !== 'text' && !canVoice} onClick={() => setInput(k)}>{l}</button>
+        ))}
       </div>
-      {!p.apiKey && <p className="muted">開発設定でAnthropic APIキーを入力してください。</p>}
+      {!canVoice && <p className="muted">このブラウザは音声入力に対応していません(Chrome / Edge / Safari で使えます)。</p>}
+      {mode !== 'live' && (
+        <>
+          <textarea rows={2} placeholder="例: 腹減った、和食が食べたい / 道沿いのコンビニないかな" value={text + (interim ? (text ? ' ' : '') + interim : '')}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
+          <div className="btns">
+            {mode === 'voice' && <button className={rec ? 'rec' : ''} onClick={rec ? stopDictation : startDictation}>{rec ? '■ 聞き取り停止' : '🎤 話す'}</button>}
+            <button className="on" disabled={!p.apiKey || p.aiBusy || !text.trim()} onClick={send}>{p.aiBusy ? '考え中…' : '送信'}</button>
+            <button disabled={!p.aiUndo || p.aiBusy} onClick={p.undoAssistant}>元に戻す</button>
+          </div>
+          {mode === 'voice' && <p className="muted">「話す」を押して話すと、聞き取った文がここに入ります。直してから「送信」してください。</p>}
+        </>
+      )}
+      {mode === 'live' && (
+        <>
+          <div className="btns">
+            <button className={v.live ? 'rec' : 'on'} disabled={!p.apiKey} onClick={v.live ? v.stop : v.start}>{v.live ? '■ 常時モードを止める' : '🎙 常時モードを始める'}</button>
+            <button disabled={!p.aiUndo || p.aiBusy} onClick={p.undoAssistant}>元に戻す</button>
+          </div>
+          {v.live ? (
+            <div className="voice-live">
+              <div>聞こえた文: {v.heard || '…'}</div>
+              <div>{v.armed ? '呼びかけを聞きました。続けてどうぞ' : `「${p.settings.voice.wake.split(',')[0] || 'ナビ'}、〜」と話しかけてください`}</div>
+              {v.queue.length > 0 && <div className="q">送信待ち: {v.queue.join(' / ')}(あと{v.left}秒)</div>}
+              {p.aiBusy && <div>考え中…</div>}
+            </div>
+          ) : <p className="muted">音楽を聞きながらでも使えます。「{p.settings.voice.wake.split(',')[0] || 'ナビ'}、コンビニ寄りたい」のように呼びかけ語で始めた発話だけを、{p.settings.voice.intervalSec}秒ごとにまとめてAIへ送ります(開発設定で変更可)。パネルを閉じても聞き続けます。</p>}
+          {v.error && <p className="err">{v.error}</p>}
+        </>
+      )}
+      {vErr && <p className="err">{vErr}</p>}
+      {!p.apiKey && <p className="muted">開発設定の「AIアシスタント」で、自分のClaudeアカウントのAPIキーを設定してください(Max/Teamプランは毎月のAPIクレジットで使えます)。</p>}
       {p.aiResult?.error && <p className="err">{p.aiResult.error}</p>}
       {p.aiResult?.reply && (
         <div className="answer">
@@ -130,7 +210,7 @@ export default function Panel(p) {
     <div className={'panel' + (open ? '' : ' closed')}>
       <div className="head">
         <button className="toggle" onClick={() => setOpen(!open)}>{open ? '▼ 閉じる' : '▲ メニュー'}</button>
-        {p.mode && <span className="hint">地図をタップして{{ box: 'グラフ範囲の角(2点)', cur: '現在地', dest: '目的地', via: '経由地にする事物(plot)', probe: '点C' }[p.mode]}を指定</span>}
+        {p.mode && <span className="hint">地図をタップして{{ box: 'グラフ範囲の角(2点)', cur: '現在地', dest: '目的地', probe: '点C' }[p.mode]}を指定</span>}
         {p.status && <span className="status">{p.status}</span>}
       </div>
       {open && (
@@ -153,10 +233,10 @@ export default function Panel(p) {
                 </div>
                 <div className="btns">
                   {modeBtn('dest', '目的地を設定')}
-                  {modeBtn('via', '経由地を追加(走行中も可)')}
                   <button onClick={p.resetVias} disabled={!p.vias.length}>経由地リセット(最短経路に戻す)</button>
                   <button onClick={p.resetDest} disabled={!p.dest}>目的地リセット</button>
                 </div>
+                <p className="muted">地図上の事物(plot)をタップすると、経由地に追加します(走行中も可)。取り消しは右上のカードの✕。</p>
                 <h4>許容範囲 P2</h4>
                 {SL('P2: 許容追加時間 [秒]', st.p2, ['p2'], 'p2', 5)}
                 {p.range && !p.range.error && <p className="muted">許容 T+P2 = {fmtT(p.range.budget)}(走行中に変更すると範囲Rへ即反映)</p>}
@@ -204,14 +284,38 @@ export default function Panel(p) {
                 <label className="row"><span>B点を表示する</span>
                   <input type="checkbox" checked={st.map.showB} onChange={(e) => set(['map', 'showB'], e.target.checked)} /></label>
                 <h4>AIアシスタント</h4>
-                <label className="row"><span>Anthropic APIキー</span>
+                <p className="muted">自分のClaudeアカウントのAPIクレジットで動きます。初回だけ次の手順でキーを用意してください。</p>
+                <ol className="muted steps">
+                  <li>Max/Teamプランの方: <a href={KEY_LINKS.credits} target="_blank" rel="noreferrer">claude.ai の設定 → 請求</a>の「API credits」でConsoleの組織を紐づけ、毎月のAPIクレジットを受け取る(カード登録不要。<a href={KEY_LINKS.creditsDoc} target="_blank" rel="noreferrer">説明</a>)。それ以外の方は <a href={KEY_LINKS.billing} target="_blank" rel="noreferrer">Console の Billing</a> でクレジットを購入</li>
+                  <li><a href={KEY_LINKS.keys} target="_blank" rel="noreferrer">Console の API Keys</a> で「Create Key」を押し、表示されたキー(sk-ant-...)をコピー</li>
+                  <li>下に貼り付けて「接続テスト」</li>
+                </ol>
+                <label className="row"><span>APIキー</span>
                   <input type="password" autoComplete="off" placeholder="sk-ant-..." value={p.apiKey} onChange={(e) => p.setApiKey(e.target.value.trim())} /></label>
-                <p className="muted">キーはこの端末のブラウザにだけ保存されます(「設定を初期化」では消えません)。共用の端末では入力しないでください。</p>
+                <label className="row"><span>モデル</span>
+                  <select value={p.aiModel} onChange={(e) => p.setAiModel(e.target.value)}>
+                    {MODELS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                  </select></label>
+                <KeyTest apiKey={p.apiKey} model={p.aiModel} />
+                <h4>AIへの追加ルール(この端末だけ)</h4>
+                <textarea className="rulesbox" rows={4} placeholder={'例:\n- 「眠い」と言われたら → コンビニと駐車場を表示ONにする\n- 「急いでいる」と言われたら → p1 を 0 にする'}
+                  value={p.aiRules} onChange={(e) => p.setAiRules(e.target.value)} />
+                <p className="muted">「こう言われたら → こう変える」の形で書くと、既定のルールより優先されます。チーム共通のルールは src/ai-rules.md を編集してください。</p>
+                <details><summary className="muted">既定のルール(src/ai-rules.md)を見る</summary><div className="rules">{DEFAULT_RULES}</div></details>
+                <h4>音声入力(常時モード)</h4>
+                <label className="row"><span>呼びかけ語(カンマ区切り)</span>
+                  <input type="text" value={st.voice.wake} onChange={(e) => set(['voice', 'wake'], e.target.value)} /></label>
+                {SL('AIへ送る間隔 [秒]', st.voice.intervalSec, ['voice', 'intervalSec'], 'voiceInterval', 1)}
+                <p className="muted">常時モードでは「{st.voice.wake.split(',')[0] || 'ナビ'}、コンビニ寄りたい」のように呼びかけ語で始めた発話だけを、この間隔でまとめてAIへ送ります。呼びかけ語を空にすると、聞き取った発話をすべて送ります。</p>
+                <p className="muted">キーはこの端末のブラウザにだけ保存されます(「設定を初期化」では消えません)。共用の端末では入力しないでください。使った分は <a href={KEY_LINKS.billing} target="_blank" rel="noreferrer">Console の Billing</a> で確認できます。</p>
                 <h4>ストリートビュー(Mapillary)</h4>
                 <label className="row"><span>Mapillaryトークン</span>
                   <input type="password" autoComplete="off" placeholder="MLY|..." value={p.mlyToken} onChange={(e) => p.setMlyToken(e.target.value.trim())} /></label>
                 <p className="muted">mapillary.com/dashboard/developers でアプリを登録し、クライアントトークンを入力します(無料)。この端末のブラウザにだけ保存されます。</p>
                 <MlyTest token={p.mlyToken} mapBox={p.mapBox} />
+                {SL('写真の窓の幅 [px]', st.sv.width, ['sv', 'width'], 'svWidth', 10)}
+                {SL('窓の輪郭のぼかし [px]', st.sv.feather, ['sv', 'feather'], 'svFeather', 1)}
+                <p className="muted">窓は経路を操作している指の近く(上、上が狭いときは下)に出ます。経路ができると、経路沿いの写真の一覧を裏で先読みします。</p>
                 <h4>経路の操作(なぞり / 引き直し)</h4>
                 <p className="muted">経路の近くに指を置くと操作開始。動かさず「長押し」の時間が経つか、「判定距離」動かした向きが経路に対し「横向き角度」を超えると引き直し、それ以外はなぞり(ストリートビュー)になります。</p>
                 {SL('掴める距離(指) [px]', st.gesture.hitTouch, ['gesture', 'hitTouch'], 'hitPx', 1)}
@@ -276,6 +380,10 @@ export default function Panel(p) {
                 <label className="row"><span>OSMタイルを重ねる</span>
                   <input type="checkbox" checked={st.map.tiles} onChange={(e) => set(['map', 'tiles'], e.target.checked)} /></label>
                 {st.map.tiles && SL('タイル不透明度', st.map.tileOpacity, ['map', 'tileOpacity'], 'tileOpacity', 0.05)}
+                <label className="row"><span>建物を表示する(読み込んだOSMにある場合)</span>
+                  <input type="checkbox" checked={st.map.buildings} onChange={(e) => set(['map', 'buildings'], e.target.checked)} /></label>
+                {st.map.buildings && <Col label="建物の色" value={st.map.buildingColor} onChange={(v) => set(['map', 'buildingColor'], v)} />}
+                {st.map.buildings && <p className="muted">{p.prepared?.buildings?.length ? `建物 ${p.prepared.buildings.length.toLocaleString()} 棟(ズーム14以上で表示)` : '今の地図データには建物がありません(.osm ファイルを読み込むと表示されます)'}</p>}
                 <h4>表示する事物</h4>
                 {SL('範囲外は輝度を下げる [%]', st.poiDim, ['poiDim'], 'poiDim', 1)}
                 <label className="row"><span>範囲R内の事物名を表示</span>

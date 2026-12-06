@@ -38,7 +38,7 @@ const NaviLayer = L.Layer.extend({
 });
 
 function drawScene(ctx, projRaw, size, sc) {
-  const { graph, range, route, shortRoute, progress, pois, settings: st, areaBox, draftBox } = sc;
+  const { graph, range, route, shortRoute, progress, pois, settings: st } = sc;
   const W = size.x, H = size.y;
   // 進行方向上向き: 画面中心まわりに回転
   const rot = sc.rot || 0, cx = W / 2, cy = H / 2, cs = Math.cos(rot), sn = Math.sin(rot);
@@ -46,13 +46,18 @@ function drawScene(ctx, projRaw, size, sc) {
     const p = projRaw(la, lo), dx = p.x - cx, dy = p.y - cy;
     return { x: cx + dx * cs - dy * sn, y: cy + dx * sn + dy * cs };
   };
-  for (const [bx, color, dash] of [[areaBox, '#3b82f6', [6, 4]], [draftBox, '#fbbf24', [3, 3]]]) {
-    if (!bx) continue;
-    ctx.save(); ctx.setLineDash(dash); ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath();
-    [[bx[2], bx[1]], [bx[2], bx[3]], [bx[0], bx[3]], [bx[0], bx[1]]].forEach(([la, lo], i) => {
-      const p = proj(la, lo); i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y);
-    });
-    ctx.closePath(); ctx.stroke(); ctx.restore();
+  // 建物(読み込んだOSMにあるもの)。ズームが小さいときは描かない
+  if (sc.buildings?.length && st.map.buildings && sc.zoom >= 14) {
+    const vb = sc.viewBox; // 回転を考慮して広めにとった表示範囲 [s,w,n,e]
+    ctx.beginPath();
+    for (const b of sc.buildings) {
+      const bb = b.bb;
+      if (vb && (bb[2] < vb[0] || bb[0] > vb[2] || bb[3] < vb[1] || bb[1] > vb[3])) continue;
+      const g = b.g;
+      for (let i = 0; i < g.length; i += 2) { const p = proj(g[i], g[i + 1]); i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y); }
+      ctx.closePath();
+    }
+    ctx.fillStyle = st.map.buildingColor; ctx.fill();
   }
   // 道路
   if (graph) {
@@ -206,7 +211,9 @@ function drawScene(ctx, projRaw, size, sc) {
   }
 }
 
-export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, onEditEnd, onGesture }) {
+export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, onEditEnd, onGesture, onFinger }) {
+  const fingerCb = useRef(onFinger); // 経路を掴んでいる間の指の画面座標(写真の窓の位置合わせ)
+  fingerCb.current = onFinger;
   const elRef = useRef(null);
   const mapRef = useRef(null);
   const layerRef = useRef(null);
@@ -225,7 +232,13 @@ export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, 
   useEffect(() => {
     const map = L.map(elRef.current, { zoomControl: false, preferCanvas: true, touchZoom: 'center', scrollWheelZoom: 'center', doubleClickZoom: 'center' }).setView([35.681, 139.767], 13);
     L.control.zoom({ position: 'bottomright' }).addTo(map);
-    layerRef.current = new NaviLayer((ctx, proj, size) => drawScene(ctx, proj, size, { ...sceneRef.current, ...liveRef.current })).addTo(map);
+    layerRef.current = new NaviLayer((ctx, proj, size) => {
+      // 回転していても欠けないよう表示範囲を広げ、建物の間引きに使う
+      // (ズームのアニメーション中などは範囲が求まらないことがあるので、そのときは間引かない)
+      let viewBox = null;
+      try { const b = map.getBounds().pad(0.5); viewBox = [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()]; } catch { /* noop */ }
+      drawScene(ctx, proj, size, { ...sceneRef.current, ...liveRef.current, zoom: map.getZoom(), viewBox });
+    }).addTo(map);
     let raf = 0;
     const requestRedraw = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; layerRef.current?.redraw(); }); };
     // 画面上の点 → 緯度経度(描画の回転を戻す)
@@ -235,23 +248,26 @@ export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, 
       return map.containerPointToLatLng([cx + dx * c - dy * sn, cy + dx * sn + dy * c]);
     };
     let suppressClick = 0; // なぞり・経路操作の直後に来る click は無視
-    map.on('click', (e) => {
-      if (Date.now() - suppressClick < 400) return;
-      const rot = sceneRef.current.rot || 0, sz = map.getSize(), cx = sz.x / 2, cy = sz.y / 2;
-      const ll = unrotate(e.containerPoint);
-      // タップ位置に近い事物(表示中のもの)を拾う
-      const sc = sceneRef.current;
+    // 画面上の点(回転後)から 32px 以内で最も近い表示中の事物
+    const poiAt = (pt) => {
+      const sc = sceneRef.current, rot = sc.rot || 0, sz = map.getSize(), cx = sz.x / 2, cy = sz.y / 2;
+      const c2 = Math.cos(rot), s2 = Math.sin(rot);
       let best = null, bd = 32;
       for (const t of POI_TYPES) {
         if (!sc.settings.poi[t.key]?.enabled) continue;
         for (const q of sc.pois[t.key] || []) {
           const pp = map.latLngToContainerPoint([q.lat, q.lon]);
-          const ex = pp.x - cx, ey = pp.y - cy, c2 = Math.cos(rot), s2 = Math.sin(rot);
-          const d = Math.hypot(cx + ex * c2 - ey * s2 - e.containerPoint.x, cy + ex * s2 + ey * c2 - e.containerPoint.y);
+          const ex = pp.x - cx, ey = pp.y - cy;
+          const d = Math.hypot(cx + ex * c2 - ey * s2 - pt.x, cy + ex * s2 + ey * c2 - pt.y);
           if (d < bd) { bd = d; best = { lat: q.lat, lon: q.lon, name: q.name, type: t.key }; }
         }
       }
-      clickRef.current?.({ lat: ll.lat, lon: ll.lng, poi: best });
+      return best;
+    };
+    map.on('click', (e) => {
+      if (Date.now() - suppressClick < 400) return;
+      const ll = unrotate(e.containerPoint);
+      clickRef.current?.({ lat: ll.lat, lon: ll.lng, poi: poiAt(e.containerPoint) });
     });
     // 経路Sの近く(settings.gesture.hitTouch/hitMouse 以内)の操作:
     //  ・タップ/経路に沿ってなぞる → その地点のストリートビューを表示・追従
@@ -309,13 +325,9 @@ export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, 
       if (!gs || !lastEv || (gs.state !== 'edit' && gs.state !== 'trace')) return;
       const g = G(), r = mel.getBoundingClientRect();
       if (!(g.edgePx > 0)) return;
-      let top = r.top;
-      // スマホでは写真の窓が上部を覆うので、その下端を上端とみなす
-      const sw = document.querySelector('.svwin:not(.hide)');
-      if (sw) { const s = sw.getBoundingClientRect(); if (s.width >= r.width * 0.9 && s.top <= r.top + 1) top = Math.max(top, s.bottom); }
       const E = g.edgePx, f = (d) => (d < E ? Math.min(1, (E - d) / E) : 0);
       const vx = (f(r.right - lastEv.clientX) - f(lastEv.clientX - r.left)) * g.edgeSpeed;
-      const vy = (f(r.bottom - lastEv.clientY) - f(lastEv.clientY - top)) * g.edgeSpeed;
+      const vy = (f(r.bottom - lastEv.clientY) - f(lastEv.clientY - r.top)) * g.edgeSpeed;
       if (!vx && !vy) return;
       // 画面上の向き → 回転前の地図の向き
       const rot = sceneRef.current.rot || 0, c = Math.cos(-rot), s = Math.sin(-rot);
@@ -337,6 +349,8 @@ export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, 
     mel.addEventListener('pointerdown', (ev) => {
       if (gs) { finish(); return; } // 2本目の指(ピンチ)は通常の地図操作へ
       if (!sceneRef.current.svMode || ev.button > 0 || (ev.target.closest && ev.target.closest('.leaflet-control'))) return;
+      // 指の下に事物があれば経路は掴まず、タップ(経由地に追加)を優先する
+      { const r = mel.getBoundingClientRect(); if (poiAt({ x: ev.clientX - r.left, y: ev.clientY - r.top })) return; }
       const g = G(), mouse = ev.pointerType === 'mouse';
       const tol = mouse ? g.hitMouse : g.hitTouch;
       const n = hitRoute(ev, tol);
@@ -348,7 +362,8 @@ export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, 
       map.dragging.disable();
       stateRef.current.gesture = true; // 操作中は自車への再センタリングを止め、経路が指の下から逃げないようにする
       try { mel.setPointerCapture(ev.pointerId); } catch { /* noop */ }
-      // 掴んだ時点で写真の窓を開き、掴んだ地点の写真を読み込み始める
+      // 掴んだ時点で写真の窓を指の近くに開き、掴んだ地点の写真を読み込み始める
+      fingerCb.current?.({ x: ev.clientX, y: ev.clientY });
       gestureRef.current?.(true);
       traceRef.current?.({ lat: n.pt[0], lon: n.pt[1], heading: n.heading }, true);
     }, true);
@@ -440,6 +455,7 @@ export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, 
     mel.addEventListener('pointermove', (ev) => {
       if (!gs || ev.pointerId !== gs.id) return;
       lastEv = { clientX: ev.clientX, clientY: ev.clientY };
+      fingerCb.current?.({ x: ev.clientX, y: ev.clientY });
       onMove(ev);
       if (gs && (gs.state === 'edit' || gs.state === 'trace') && !edgeRaf) edgeRaf = requestAnimationFrame(edgeTick);
     });

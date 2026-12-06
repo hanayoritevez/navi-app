@@ -3,15 +3,16 @@ import MapView from './components/MapView.jsx';
 import StreetViewWindow from './components/StreetViewWindow.jsx';
 import { POI_TYPES as TYPES } from './lib/settings.js';
 import { poiKey } from './lib/poitypes.js';
-import { askClaude, applyAssistant, buildCatalog, errorText, loadApiKey, saveApiKey } from './lib/assistant.js';
+import { askClaude, applyAssistant, buildCatalog, errorText, loadApiKey, saveApiKey, loadModel, saveModel, loadRules, saveRules } from './lib/assistant.js';
 import Panel from './components/Panel.jsx';
 import { POI_TYPES, useSettings } from './lib/settings.js';
 import { fetchRoute } from './lib/osrm.js';
 import { fetchRoads, fetchPois } from './lib/overpass.js';
 import { buildGraph, computeRange, nearestNode, snapArcs, routeOnGraph, computeRangeArc, arcIndexAt, poiInside } from './lib/graph.js';
-import { bounds, pointAt, bearing, hav } from './lib/geo.js';
-import { loadMlyToken, saveMlyToken } from './lib/mapillary.js';
+import { bounds, pointAt, bearing, hav, nearestOnLine } from './lib/geo.js';
+import { loadMlyToken, saveMlyToken, prefetchRoute } from './lib/mapillary.js';
 import { parseOsmXml } from './lib/osmxml.js';
+import { useVoiceLoop } from './lib/voiceLoop.js';
 import { fetchIndex, loadPrepared, sliceArea } from './lib/prepared.js';
 
 const MAX_SPAN = [0.4, 0.5]; // 取得範囲の上限(度)
@@ -179,9 +180,24 @@ export default function App() {
     setSv(p);
   };
   useEffect(() => { if (!route) { setSvOn(false); setSv(null); } }, [route]);
+  // 経路が決まったら、経路沿いの写真の一覧を裏で先読み(なぞったときに通信を待たない)
+  useEffect(() => {
+    if (!route || !mlyToken) return;
+    const ac = new AbortController();
+    prefetchRoute(mlyToken, route.geometry, ac.signal).catch(() => { /* 失敗しても都度検索で動く */ });
+    return () => ac.abort();
+  }, [route, mlyToken]);
+  // 写真の窓は指に合わせて動かす(React を通さず窓の位置だけ更新)
+  const svWinRef = useRef(null);
+  const fingerRef = useRef(null);
+  const onFinger = (pt) => { fingerRef.current = pt; svWinRef.current?.place(pt); };
   // AIアシスタント(プロンプトで開発設定を調整)
   const [apiKey, setApiKeyState] = useState(loadApiKey);
   const setApiKey = (k) => { setApiKeyState(k); saveApiKey(k); };
+  const [aiModel, setAiModelState] = useState(loadModel);
+  const setAiModel = (m) => { setAiModelState(m); saveModel(m); };
+  const [aiRules, setAiRulesState] = useState(loadRules); // 開発設定の「AIへの追加ルール」
+  const setAiRules = (r) => { setAiRulesState(r); saveRules(r); };
   const [aiBusy, setAiBusy] = useState(false);
   const [aiResult, setAiResult] = useState(null); // { reply, changes } | { error }
   const [aiUndo, setAiUndo] = useState(null); // 送信前の設定
@@ -189,13 +205,15 @@ export default function App() {
     setAiBusy(true); setAiResult(null);
     try {
       const catalog = buildCatalog(poiRaw.data);
-      const out = await askClaude(apiKey, text, settings, catalog);
+      const out = await askClaude({ apiKey, model: aiModel, rules: aiRules }, text, settings, catalog);
       const { settings: next, changes } = applyAssistant(settings, out, catalog);
       if (changes.length) { setAiUndo(settings); setSettings(next); }
       setAiResult({ reply: out.reply, changes });
     } catch (e) { setAiResult({ error: errorText(e) }); }
     setAiBusy(false);
   };
+  // 音声の常時モード(パネルを閉じても聞き続ける)
+  const voice = useVoiceLoop({ settings, askAssistant: (t) => askAssistant(t), aiBusy, apiKey });
   const undoAssistant = () => { if (aiUndo) { setSettings(aiUndo); setAiUndo(null); setAiResult({ reply: '元の設定に戻しました', changes: [] }); } };
   const setHidden = (keys, hide) => setSettings((s) => {
     const h = { ...s.poiHidden };
@@ -358,14 +376,21 @@ export default function App() {
     }
     if (mode === 'cur') setCur(p);
     else if (mode === 'dest') setDest(p);
-    else if (mode === 'via') {
-      if (!p.poi) { setStatus('経由地は、表示中の事物(plot)をタップして選んでください。表示オフの種類は開発設定でオンにしてください'); return; }
-      setStatus('');
-      addVia({ lat: p.poi.lat, lon: p.poi.lon, name: p.poi.name, type: p.poi.type });
-    }
     else if (mode === 'probe') setProbe(p);
+    else if (!mode && p.poi) { tapPoi(p.poi); return; }
     else return;
-    if (mode !== 'via' && mode !== 'probe') setMode(null);
+    if (mode !== 'probe') setMode(null);
+  };
+  // 表示中の事物をタップ → すぐ経由地に追加(経路上の位置の順に挿入。取り消しはカードの✕)
+  const tapPoi = (poi) => {
+    if (!dest) { setStatus('事物を経由地にするには、先に目的地を設定してください'); return; }
+    if (vias.some((v) => v.lat === poi.lat && v.lon === poi.lon)) { setStatus(`${poi.name || 'この事物'}はすでに経由地です`); return; }
+    setStatus('');
+    const v = { lat: poi.lat, lon: poi.lon, name: poi.name, type: poi.type };
+    if (route) {
+      const n = nearestOnLine(route.geometry, route.cum, [poi.lat, poi.lon]);
+      addViaAt({ lat: v.lat, lon: v.lon, d: n ? n.d : route.distance, picks: [v] });
+    } else addVia(v);
   };
 
   const gps = () => {
@@ -395,7 +420,7 @@ export default function App() {
   }, [route, bucket]); // eslint-disable-line
   const rot = follow && settings.map.headingUp ? (-heading * Math.PI) / 180 : 0;
 
-  const scene = { markers, follow, heading, rot, pos, graph: gs?.graph, range: rangeOk, route, progress, shortRoute, pois: shownPois, settings, fitKey, areaBox: area, draftBox: null, svMode: !!route && !mode };
+  const scene = { markers, follow, heading, rot, pos, graph: gs?.graph, range: rangeOk, route, progress, shortRoute, pois: shownPois, settings, fitKey, buildings: prepared?.buildings, svMode: !!route && !mode };
 
   const counts = useMemo(() => {
     const c = { in: 0, out: 0 };
@@ -409,9 +434,9 @@ export default function App() {
 
   return (
     <>
-      <MapView scene={scene} onClick={onMapClick} apiRef={apiRef} onDragStart={() => navigating && setFollowUser(false)} onTrace={onTrace} onEditEnd={addViaAt} onGesture={setSvOn} />
-      {/* 一度開いたら隠すだけにして、ビューアを作り直さない(再表示を速くする) */}
-      {route && sv && <StreetViewWindow token={mlyToken} target={sv} show={svOn} />}
+      <MapView scene={scene} onClick={onMapClick} apiRef={apiRef} onDragStart={() => navigating && setFollowUser(false)} onTrace={onTrace} onEditEnd={addViaAt} onGesture={setSvOn} onFinger={onFinger} />
+      {/* 経路ができたら隠れた状態で用意しておき、以後は隠すだけにしてビューアを作り直さない(表示を速くする) */}
+      {route && <StreetViewWindow ref={svWinRef} token={mlyToken} target={sv} show={svOn} finger={fingerRef} opt={settings.sv} />}
       {(cur || dest || vias.length > 0) && (
         <div className="stopcards">
           {[
@@ -433,6 +458,7 @@ export default function App() {
         </div>
       )}
       <div className="mapbtns">
+        {voice.live && <button className="rec" onClick={voice.stop}>🎙 {voice.armed ? 'どうぞ' : voice.queue.length ? `${voice.left}秒後に送信` : '聞き取り中'}(停止)</button>}
         {vias.length > 0 && <button onClick={clearVias}>↩ 最短経路に戻す</button>}
         {navigating && !followUser && <button className="on" onClick={() => setFollowUser(true)}>📍 自車に追従</button>}
         {navigating && (
@@ -457,7 +483,7 @@ export default function App() {
         status={status}
         area={area} clearArea={() => { setArea(null); setCorner(null); }} useView={useView} importOsm={importOsm} maps={maps} prepared={prepared} loadMap={loadMap} buildArea={() => buildArea()} building={building}
         poiAll={poiRaw.data} setHidden={setHidden}
-        mlyToken={mlyToken} setMlyToken={setMlyToken} mapBox={() => apiRef.current?.getBox()}apiKey={apiKey} setApiKey={setApiKey} aiBusy={aiBusy} aiResult={aiResult} aiUndo={aiUndo} askAssistant={askAssistant} undoAssistant={undoAssistant} panTo={(la, lo) => { if (navigating) setFollowUser(false); apiRef.current?.panTo(la, lo); }}
+        mlyToken={mlyToken} setMlyToken={setMlyToken} mapBox={() => apiRef.current?.getBox()}apiKey={apiKey} setApiKey={setApiKey} aiModel={aiModel} setAiModel={setAiModel} aiRules={aiRules} setAiRules={setAiRules} voice={voice} aiBusy={aiBusy} aiResult={aiResult} aiUndo={aiUndo} askAssistant={askAssistant} undoAssistant={undoAssistant} panTo={(la, lo) => { if (navigating) setFollowUser(false); apiRef.current?.panTo(la, lo); }}
       />
     </>
   );
