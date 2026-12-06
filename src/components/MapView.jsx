@@ -534,14 +534,16 @@ export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, 
   useEffect(() => {
     elRef.current.style.background = scene.settings.map.bg;
     const m = mapRef.current;
-    if (scene.settings.map.tiles) {
+    // 地図を表示: 種類(OSM / 江戸切絵図)のどちらか一方を重ねる
+    const mp = scene.settings.map, kind = mp.tiles ? mp.tileKind || 'osm' : null;
+    if (kind === 'osm') {
       if (!tileRef.current) tileRef.current = new RotTileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
         maxZoom: 19, attribution: '&copy; OpenStreetMap contributors', zIndex: 1,
       }).addTo(m);
       tileRef.current.setOpacity(scene.settings.map.tileOpacity);
     } else if (tileRef.current) { tileRef.current.remove(); tileRef.current = null; }
     // 江戸切絵図(尾張屋版): 全図を番号順に重ねる(番号の大きい図が上)。各図の範囲外のタイルは要求しない
-    if (scene.settings.map.oldmap) {
+    if (kind === 'edo') {
       if (!edoRef.current) {
         edoRef.current = L.layerGroup(EDO_MAPS.map((e) => new RotTileLayer(edoTileUrl(e.id), {
           bounds: [[e.bb[0], e.bb[1]], [e.bb[2], e.bb[3]]], minNativeZoom: 12, maxNativeZoom: 20, maxZoom: 22, zIndex: 2,

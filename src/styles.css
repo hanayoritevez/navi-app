@@ -65,5 +65,6 @@ fieldset { border: 1px solid #444; margin: 4px 0; border-radius: 6px; } summary 
 .voice-modes button:first-child { border-radius: 6px 0 0 6px; } .voice-modes button:last-child { border-radius: 0 6px 6px 0; }
 .voice-live { background: #1f1f26; border-radius: 6px; padding: 6px 8px; margin: 4px 0; font-size: 13px; }
 .voice-live .q { color: #fbbf24; } button.rec { background: #b91c1c; border-color: #b91c1c; }
+.sub { margin-left: 8px; padding-left: 10px; border-left: 2px solid #333; } /* 上の項目に従う設定(一段下げる) */
 .rulesbox { width: 100%; box-sizing: border-box; font: inherit; font-size: 13px; background: #111; color: inherit; border: 1px solid #444; border-radius: 6px; padding: 6px; resize: vertical; }
 .askbox details, .body details { margin: 4px 0; } .rules { white-space: pre-wrap; font-size: 12px; color: #bbb; max-height: 240px; overflow-y: auto; }

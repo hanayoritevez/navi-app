@@ -11,7 +11,8 @@ export const DEFAULTS = {
   // リンク1→リンク3 の向きの差が uturnAngMin~uturnAngMax[度] の場合もUターンとみなす
   routing: { algo: 'osrm', uturn: 30, uturnLink: 50, uturnAngMin: 150, uturnAngMax: 210 },
   road: { routeColor: '#2f7bff', routeWidth: 5, shortColor: '#22d3ee', shortWidth: 3, inColor: '#ffffff', inWidth: 2, outColor: '#808080', outWidth: 1.5 },
-  map: { bg: '#000000', tiles: false, tileOpacity: 0.35, headingUp: true, showB: true, buildings: true, buildingColor: '#2b2b31', oldmap: false, oldmapOpacity: 0.6 }, // showB: 開発用のB点を表示するか / buildings: 読み込んだOSMの建物を描く / oldmap: 江戸切絵図を重ねる
+  map: { bg: '#000000', tiles: false, tileOpacity: 0.35, headingUp: true, showB: true, buildings: true, buildingColor: '#2b2b31', tileKind: 'osm', oldmapOpacity: 0.6 },
+  // showB: 開発用のB点を表示するか / tiles: 地図を表示 / tileKind: 地図の種類 'osm' | 'edo'(江戸切絵図) / buildings: 読み込んだOSMの建物を描く
   voice: { wake: 'ナビ,ねえナビ', intervalSec: 20 }, // 常時モード: 呼びかけ語(カンマ区切り) / AIへ送る間隔[秒]
   sv: { width: 280, feather: 24 }, // ストリートビューの窓: 幅[px] / 輪郭をぼかす幅[px]
   poi: Object.fromEntries(POI_TYPES.map((t) => [t.key, {

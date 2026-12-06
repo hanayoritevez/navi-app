@@ -20,6 +20,6 @@ React + Leaflet(OSM) + OSRM(経路) + Overpass(道路/事物)。サーバ不要�
 
 ## 地図の表示
 - 読み込んだ .osm に建物(`building` を持つ閉じた way)があれば描く。multipolygon の建物は対象外。ズーム14以上で表示。
-- 開発設定で江戸切絵図(尾張屋版29枚、東京都心)を重ねられる。タイルは日本版Map Warper(`https://mapwarper.h-gis.jp/maps/tile/{ID}/{z}/{x}/{y}.png`)、一覧は `src/lib/edomaps.js`。
+- 開発設定の「地図を表示」で、背景の地図を OSM / 江戸切絵図(尾張屋版29枚、東京都心)から選べる。タイルは日本版Map Warper(`https://mapwarper.h-gis.jp/maps/tile/{ID}/{z}/{x}/{y}.png`)、一覧は `src/lib/edomaps.js`。
   出典: [江戸マップ](https://codh.rois.ac.jp/edo-maps/)(CODH, CC BY-SA 4.0)/ 原資料: 国立国会図書館デジタルコレクション / 位置合わせ: 日本版Map Warper
 - 「進行方向が上」のときは、OSMタイル・古地図も道路と同じ角度で回る。

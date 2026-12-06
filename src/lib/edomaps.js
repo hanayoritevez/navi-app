@@ -35,7 +35,4 @@ export const EDO_MAPS = [
 
 export const edoTileUrl = (id) => `https://mapwarper.h-gis.jp/maps/tile/${id}/{z}/{x}/{y}.png`;
 
-// 全図を囲む範囲 [南, 西, 北, 東]
-export const EDO_BOUNDS = EDO_MAPS.reduce((b, m) => [Math.min(b[0], m.bb[0]), Math.min(b[1], m.bb[1]), Math.max(b[2], m.bb[2]), Math.max(b[3], m.bb[3])], [90, 180, -90, -180]);
-
 export const EDO_ATTRIBUTION = '<a href="https://codh.rois.ac.jp/edo-maps/" target="_blank" rel="noreferrer">江戸マップ</a>(CODH, CC BY-SA 4.0) / 原資料: 国立国会図書館デジタルコレクション / 位置合わせ: 日本版Map Warper';
