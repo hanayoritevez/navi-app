@@ -483,7 +483,7 @@ export default function App() {
         status={status}
         area={area} clearArea={() => { setArea(null); setCorner(null); }} useView={useView} importOsm={importOsm} maps={maps} prepared={prepared} loadMap={loadMap} buildArea={() => buildArea()} building={building}
         poiAll={poiRaw.data} setHidden={setHidden}
-        mlyToken={mlyToken} setMlyToken={setMlyToken} mapBox={() => apiRef.current?.getBox()}apiKey={apiKey} setApiKey={setApiKey} aiModel={aiModel} setAiModel={setAiModel} aiRules={aiRules} setAiRules={setAiRules} voice={voice} aiBusy={aiBusy} aiResult={aiResult} aiUndo={aiUndo} askAssistant={askAssistant} undoAssistant={undoAssistant} panTo={(la, lo) => { if (navigating) setFollowUser(false); apiRef.current?.panTo(la, lo); }}
+        mlyToken={mlyToken} setMlyToken={setMlyToken} mapBox={() => apiRef.current?.getBox()} fitBox={(b) => { if (navigating) setFollowUser(false); apiRef.current?.fitBox(b); }}apiKey={apiKey} setApiKey={setApiKey} aiModel={aiModel} setAiModel={setAiModel} aiRules={aiRules} setAiRules={setAiRules} voice={voice} aiBusy={aiBusy} aiResult={aiResult} aiUndo={aiUndo} askAssistant={askAssistant} undoAssistant={undoAssistant} panTo={(la, lo) => { if (navigating) setFollowUser(false); apiRef.current?.panTo(la, lo); }}
       />
     </>
   );

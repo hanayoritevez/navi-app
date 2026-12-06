@@ -4,6 +4,7 @@ import 'leaflet/dist/leaflet.css';
 import { POI_TYPES, DEFAULTS, dimColor } from '../lib/settings.js';
 import { poiInside, nearestRoadPoint } from '../lib/graph.js';
 import { nearestOnLine, bearing, hav } from '../lib/geo.js';
+import { EDO_MAPS, EDO_ATTRIBUTION, edoTileUrl } from '../lib/edomaps.js';
 
 // ---- Canvas overlay (道路・経路・事物をまとめて描画) ----
 const NaviLayer = L.Layer.extend({
@@ -34,6 +35,17 @@ const NaviLayer = L.Layer.extend({
     ctx.clearRect(0, 0, this._canvas.width, this._canvas.height);
     const size = this._map.getSize();
     this._drawFn(ctx, (la, lo) => this._map.latLngToContainerPoint([la, lo]), size);
+  },
+});
+
+// 画像タイル(OSM・古地図)。「進行方向が上」で回転している間は、回しても四隅が欠けないよう
+// 画面の対角線ぶんの範囲まで読み込む(map._naviRot は回転中に MapView が立てる)
+const RotTileLayer = L.TileLayer.extend({
+  _getTiledPixelBounds(center) {
+    const b = L.TileLayer.prototype._getTiledPixelBounds.call(this, center);
+    if (!this._map?._naviRot) return b;
+    const c = b.getCenter(), s = b.getSize(), r = Math.hypot(s.x, s.y) / 2;
+    return L.bounds([c.x - r, c.y - r], [c.x + r, c.y + r]);
   },
 });
 
@@ -218,6 +230,8 @@ export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, 
   const mapRef = useRef(null);
   const layerRef = useRef(null);
   const tileRef = useRef(null);
+  const edoRef = useRef(null); // 江戸切絵図のレイヤー群
+  const rotRef = useRef(null); // 画像タイルの回転を更新する関数
   const wasFollow = useRef(false);
   const stateRef = useRef({ touches: 0, zooming: false, dragging: false, gesture: false, pinched: false, released: false, start: null });
   const sceneRef = useRef(scene);
@@ -496,6 +510,21 @@ export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, 
       if (Math.hypot(a.x - sz.x / 2, a.y - sz.y / 2) > 30) { st.released = true; dragRef.current?.(); }
     });
     map.on('dragend', () => { st.dragging = false; st.start = null; if (!st.released) recenter(); });
+    // 画像タイルの回転: tilePane を CSS の rotate で回す(Leaflet が使う transform とは別のプロパティ)
+    const applyRot = () => {
+      const rot = sceneRef.current.rot || 0, pane = map.getPane('tilePane');
+      const was = !!map._naviRot;
+      map._naviRot = rot !== 0;
+      if (!rot) pane.style.rotate = '';
+      else {
+        const c = map.containerPointToLayerPoint(map.getSize().divideBy(2));
+        pane.style.transformOrigin = `${c.x}px ${c.y}px`;
+        pane.style.rotate = `${rot}rad`;
+      }
+      if (was !== map._naviRot) map.eachLayer((l) => { if (l instanceof L.GridLayer) l._update?.(); }); // 読み込む範囲を広げ直す
+    };
+    rotRef.current = applyRot;
+    map.on('move zoomend resize viewreset', applyRot);
     mapRef.current = map;
     if (apiRef) apiRef.current = { zoomBy: (d) => map.setZoom(map.getZoom() + d), panTo: (la, lo) => map.panTo([la, lo]), fitBox: (b) => map.fitBounds([[b[0], b[1]], [b[2], b[3]]]), getBox: () => { const b = map.getBounds(); return [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()]; } };
     return () => map.remove();
@@ -506,12 +535,25 @@ export default function MapView({ scene, onClick, apiRef, onDragStart, onTrace, 
     elRef.current.style.background = scene.settings.map.bg;
     const m = mapRef.current;
     if (scene.settings.map.tiles) {
-      if (!tileRef.current) tileRef.current = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19, attribution: '&copy; OpenStreetMap contributors',
+      if (!tileRef.current) tileRef.current = new RotTileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19, attribution: '&copy; OpenStreetMap contributors', zIndex: 1,
       }).addTo(m);
       tileRef.current.setOpacity(scene.settings.map.tileOpacity);
     } else if (tileRef.current) { tileRef.current.remove(); tileRef.current = null; }
+    // 江戸切絵図(尾張屋版): 全図を番号順に重ねる(番号の大きい図が上)。各図の範囲外のタイルは要求しない
+    if (scene.settings.map.oldmap) {
+      if (!edoRef.current) {
+        edoRef.current = L.layerGroup(EDO_MAPS.map((e) => new RotTileLayer(edoTileUrl(e.id), {
+          bounds: [[e.bb[0], e.bb[1]], [e.bb[2], e.bb[3]]], minNativeZoom: 12, maxNativeZoom: 20, maxZoom: 22, zIndex: 2,
+          attribution: EDO_ATTRIBUTION,
+        }))).addTo(m);
+      }
+      edoRef.current.eachLayer((l) => l.setOpacity(scene.settings.map.oldmapOpacity));
+    } else if (edoRef.current) { edoRef.current.remove(); edoRef.current = null; }
   }, [scene.settings.map]);
+
+  // 進行方向が上のとき、画像タイルも道路と同じ角度で回す(画面中心まわり)
+  useEffect(() => { rotRef.current?.(); }, [scene.rot]);
 
   // ナビ中は自車を中心に固定(ドラッグ無効)
   useEffect(() => {

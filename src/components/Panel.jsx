@@ -4,6 +4,7 @@ import { poiKey } from '../lib/poitypes.js';
 import { testToken } from '../lib/mapillary.js';
 import { MODELS, KEY_LINKS, DEFAULT_RULES, testApiKey, errorText } from '../lib/assistant.js';
 import { speechSupported, startRecognizer, extractCommand } from '../lib/speech.js';
+import { EDO_MAPS, EDO_BOUNDS } from '../lib/edomaps.js';
 
 function KeyTest({ apiKey, model }) {
   const [res, setRes] = useState('');
@@ -383,6 +384,15 @@ export default function Panel(p) {
                 <label className="row"><span>建物を表示する(読み込んだOSMにある場合)</span>
                   <input type="checkbox" checked={st.map.buildings} onChange={(e) => set(['map', 'buildings'], e.target.checked)} /></label>
                 {st.map.buildings && <Col label="建物の色" value={st.map.buildingColor} onChange={(v) => set(['map', 'buildingColor'], v)} />}
+                <label className="row"><span>江戸切絵図(尾張屋版)を重ねる</span>
+                  <input type="checkbox" checked={st.map.oldmap} onChange={(e) => set(['map', 'oldmap'], e.target.checked)} /></label>
+                {st.map.oldmap && (
+                  <>
+                    {SL('古地図の不透明度', st.map.oldmapOpacity, ['map', 'oldmapOpacity'], 'oldmapOpacity', 0.05)}
+                    <div className="btns"><button onClick={() => p.fitBox(EDO_BOUNDS)}>江戸の範囲へ移動</button></div>
+                    <p className="muted">幕末の江戸切絵図{EDO_MAPS.length}枚を、現代の地図に位置合わせして重ねます(東京都心のみ。古地図の歪みが大きい所はずれます)。出典: <a href="https://codh.rois.ac.jp/edo-maps/" target="_blank" rel="noreferrer">江戸マップ</a>(CODH, CC BY-SA 4.0)/ 国立国会図書館デジタルコレクション / 日本版Map Warper</p>
+                  </>
+                )}
                 {st.map.buildings && <p className="muted">{p.prepared?.buildings?.length ? `建物 ${p.prepared.buildings.length.toLocaleString()} 棟(ズーム14以上で表示)` : '今の地図データには建物がありません(.osm ファイルを読み込むと表示されます)'}</p>}
                 <h4>表示する事物</h4>
                 {SL('範囲外は輝度を下げる [%]', st.poiDim, ['poiDim'], 'poiDim', 1)}
